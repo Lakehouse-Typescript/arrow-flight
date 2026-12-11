@@ -1,0 +1,244 @@
+import {
+  Server,
+  ServerCredentials,
+  status,
+  type ServerOptions,
+  type ServerCredentials as ServerCredentialsType,
+  type ServerDuplexStream,
+  type ServerUnaryCall,
+  type ServerWritableStream,
+  type UntypedServiceImplementation,
+} from "@grpc/grpc-js";
+import { once } from "node:events";
+import {
+  Action,
+  ActionType,
+  Criteria,
+  FlightData,
+  FlightDescriptor,
+  FlightInfo,
+  HandshakeRequest,
+  HandshakeResponse,
+  PollInfo,
+  PutResult,
+  Result,
+  SchemaResult,
+  Ticket,
+} from "../generated/Flight_pb.js";
+import { flightServiceDefinition } from "../flight/codec.js";
+import type { FlightCallContext, FlightProducer, FlightStream } from "./producer.js";
+
+export interface FlightServerTlsOptions {
+  readonly privateKey: Uint8Array;
+  readonly certChain: Uint8Array;
+  readonly rootCerts?: Uint8Array;
+  readonly requireClientCertificate?: boolean;
+}
+
+export interface FlightServerOptions {
+  readonly credentials?: ServerCredentialsType;
+  readonly tls?: FlightServerTlsOptions;
+  readonly serverOptions?: ServerOptions;
+}
+
+const DEFAULT_MAX_GRPC_MESSAGE_LENGTH = 64 * 1024 * 1024;
+
+function serverCredentials(options: FlightServerOptions): ServerCredentialsType {
+  if (options.credentials !== undefined) return options.credentials;
+  if (options.tls === undefined) return ServerCredentials.createInsecure();
+  return ServerCredentials.createSsl(
+    options.tls.rootCerts === undefined ? null : Buffer.from(options.tls.rootCerts),
+    [{ private_key: Buffer.from(options.tls.privateKey), cert_chain: Buffer.from(options.tls.certChain) }],
+    options.tls.requireClientCertificate ?? false,
+  );
+}
+
+function grpcError(error: unknown): Error & { code: number; details: string } {
+  if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "number") {
+    const value = error as Error & { code: number; details?: string };
+    return Object.assign(value, { details: value.details ?? value.message });
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return Object.assign(new Error(message), { code: status.UNKNOWN, details: message });
+}
+
+function contextFor(call: ServerUnaryCall<unknown, unknown> | ServerWritableStream<unknown, unknown> | ServerDuplexStream<unknown, unknown>): FlightCallContext {
+  const controller = new AbortController();
+  (call as unknown as { on(event: "cancelled", listener: () => void): unknown })
+    .on("cancelled", () => controller.abort(new Error("Flight request was cancelled.")));
+  return {
+    metadata: call.metadata,
+    peer: call.getPeer(),
+    deadline: call.getDeadline(),
+    signal: controller.signal,
+  };
+}
+
+async function* requireStream<T>(value: FlightStream<T> | Promise<FlightStream<T>>): AsyncGenerator<T, void, unknown> {
+  const stream = await value;
+  yield* stream;
+}
+
+function requestMessages<Request, Response>(call: ServerDuplexStream<Request, Response>): AsyncIterable<Request> {
+  // Preserve the writable response side after request iteration reaches EOF.
+  return call.iterator({ destroyOnReturn: false });
+}
+
+async function writeStream<Request, Response>(
+  call: ServerWritableStream<Request, Response> | ServerDuplexStream<Request, Response>,
+  result: FlightStream<Response> | Promise<FlightStream<Response>>,
+  context: FlightCallContext,
+): Promise<void> {
+  try {
+    for await (const value of requireStream(result)) {
+      context.signal.throwIfAborted();
+      if (!call.write(value)) {
+        await once(call, "drain");
+      }
+    }
+    call.end();
+  } catch (error) {
+    if (!call.destroyed) call.destroy(grpcError(error));
+  }
+}
+
+function unary<Request, Response>(
+  call: ServerUnaryCall<Request, Response>,
+  callback: (error: Error | null, value?: Response) => void,
+  run: (context: FlightCallContext, request: Request) => Response | Promise<Response>,
+): void {
+  const context = contextFor(call);
+  Promise.resolve()
+    .then(() => run(context, call.request))
+    .then((value) => callback(null, value), (error: unknown) => callback(grpcError(error)));
+}
+
+export class FlightServer {
+  readonly producer: FlightProducer;
+  private readonly server: Server;
+  private readonly credentials: ServerCredentialsType;
+  private boundAddress: string | undefined;
+
+  constructor(producer: FlightProducer, options: FlightServerOptions = {}) {
+    this.producer = producer;
+    this.credentials = serverCredentials(options);
+    this.server = new Server({
+      "grpc.max_receive_message_length": DEFAULT_MAX_GRPC_MESSAGE_LENGTH,
+      "grpc.max_send_message_length": DEFAULT_MAX_GRPC_MESSAGE_LENGTH,
+      ...options.serverOptions,
+    });
+    this.server.addService(flightServiceDefinition, this.implementation() as UntypedServiceImplementation);
+  }
+
+  private implementation(): Record<string, (...args: never[]) => void> {
+    const producer = this.producer;
+    return {
+      handshake: (call: ServerDuplexStream<HandshakeRequest, HandshakeResponse>) => {
+        const context = contextFor(call);
+        if (producer.handshake === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "Handshake is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.handshake!(context, requestMessages(call))), context);
+      },
+      listFlights: (call: ServerWritableStream<Criteria, FlightInfo>) => {
+        const context = contextFor(call);
+        if (producer.listFlights === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "ListFlights is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.listFlights!(context, call.request)), context);
+      },
+      getFlightInfo: (call: ServerUnaryCall<FlightDescriptor, FlightInfo>, callback: (error: Error | null, value?: FlightInfo) => void) => {
+        if (producer.getFlightInfo === undefined) {
+          callback(grpcError({ code: status.UNIMPLEMENTED, message: "GetFlightInfo is not implemented." }));
+          return;
+        }
+        unary(call, callback, producer.getFlightInfo.bind(producer));
+      },
+      pollFlightInfo: (call: ServerUnaryCall<FlightDescriptor, PollInfo>, callback: (error: Error | null, value?: PollInfo) => void) => {
+        if (producer.pollFlightInfo === undefined) {
+          callback(grpcError({ code: status.UNIMPLEMENTED, message: "PollFlightInfo is not implemented." }));
+          return;
+        }
+        unary(call, callback, producer.pollFlightInfo.bind(producer));
+      },
+      getSchema: (call: ServerUnaryCall<FlightDescriptor, SchemaResult>, callback: (error: Error | null, value?: SchemaResult) => void) => {
+        if (producer.getSchema === undefined) {
+          callback(grpcError({ code: status.UNIMPLEMENTED, message: "GetSchema is not implemented." }));
+          return;
+        }
+        unary(call, callback, producer.getSchema.bind(producer));
+      },
+      doGet: (call: ServerWritableStream<Ticket, FlightData>) => {
+        const context = contextFor(call);
+        if (producer.doGet === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoGet is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.doGet!(context, call.request)), context);
+      },
+      doPut: (call: ServerDuplexStream<FlightData, PutResult>) => {
+        const context = contextFor(call);
+        if (producer.doPut === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoPut is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.doPut!(context, requestMessages(call))), context);
+      },
+      doExchange: (call: ServerDuplexStream<FlightData, FlightData>) => {
+        const context = contextFor(call);
+        if (producer.doExchange === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoExchange is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.doExchange!(context, requestMessages(call))), context);
+      },
+      doAction: (call: ServerWritableStream<Action, Result>) => {
+        const context = contextFor(call);
+        if (producer.doAction === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoAction is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.doAction!(context, call.request)), context);
+      },
+      listActions: (call: ServerWritableStream<import("../generated/Flight_pb.js").Empty, ActionType>) => {
+        const context = contextFor(call);
+        if (producer.listActions === undefined) {
+          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "ListActions is not implemented." }));
+          return;
+        }
+        void writeStream(call, Promise.resolve().then(() => producer.listActions!(context)), context);
+      },
+    } as unknown as Record<string, (...args: never[]) => void>;
+  }
+
+  start(address: string): Promise<number> {
+    if (this.boundAddress !== undefined) return Promise.reject(new Error("Flight server has already started."));
+    return new Promise((resolve, reject) => {
+      this.server.bindAsync(address, this.credentials, (error, port) => {
+        if (error !== null) {
+          reject(error);
+          return;
+        }
+        this.boundAddress = address;
+        resolve(port);
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      this.server.tryShutdown((error) => {
+        if (error !== undefined) {
+          this.server.forceShutdown();
+          reject(error);
+        } else resolve();
+      });
+    });
+  }
+
+  forceShutdown(): void {
+    this.server.forceShutdown();
+  }
+}

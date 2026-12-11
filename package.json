@@ -1,0 +1,81 @@
+{
+  "name": "arrow-flight",
+  "version": "0.1.0",
+  "description": "Apache Arrow Flight RPC and Flight SQL for TypeScript and JavaScript.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/arrow-flight.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/arrow-flight#readme",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/arrow-flight/issues"
+  },
+  "keywords": [
+    "apache-arrow",
+    "arrow-flight",
+    "flight-sql",
+    "grpc",
+    "typescript",
+    "javascript",
+    "nodejs"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./flight": {
+      "types": "./dist/flight/index.d.ts",
+      "import": "./dist/flight/index.js"
+    },
+    "./sql": {
+      "types": "./dist/sql/index.d.ts",
+      "import": "./dist/sql/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
+    "./sql/server": {
+      "types": "./dist/sql/server/index.d.ts",
+      "import": "./dist/sql/server/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "import": "./dist/protocol/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "proto",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "generate:protocol": "node scripts/generate-protocol.mjs",
+    "build": "npm run generate:protocol && tsc -p tsconfig.json",
+    "test": "npm run build && node --test",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-include='dist/**/*.js' --test-coverage-exclude='dist/generated/**' --test-coverage-lines=99 --test-coverage-functions=99 --test-coverage-branches=90",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "buffers-protocol": "^0.1.0"
+  },
+  "peerDependencies": {
+    "apache-arrow": "^21.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "apache-arrow": "21.2.0",
+    "typescript": "5.9.3"
+  }
+}
