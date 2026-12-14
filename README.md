@@ -26,19 +26,15 @@ import {
   FlightInfo,
   FlightServer,
   encodeFlightBatches,
+  flightSchemaToIpc,
   pathDescriptor,
   ticket,
 } from "arrow-flight";
 
 const table = tableFromArrays({ id: new Int32Array([1, 2]) });
-const schemaFrames = [];
-for await (const frame of encodeFlightBatches([], { schema: table.schema })) {
-  schemaFrames.push(frame);
-}
-
 const flightInfo = FlightInfo.create({
   flightDescriptor: pathDescriptor("demo", "people"),
-  schema: schemaFrames[0].dataHeader,
+  schema: flightSchemaToIpc(table.schema),
   endpoint: [FlightEndpoint.create({ ticket: ticket("people") })],
   totalRecords: BigInt(table.numRows),
 });

@@ -133,25 +133,75 @@ export async function* encodeFlightBatches(
   }
 }
 
-export async function* decodeIpcBatches(
+export function flightSchemaToIpc(schema: Schema): Uint8Array {
+  const queue = new IpcChunkQueue();
+  const writer = new RecordBatchStreamWriter({ autoDestroy: false }).reset(queue, schema);
+  try {
+    const frame = readFrames(concat(queue.takeChunks()))[0];
+    if (!frame) throw new Error("Arrow IPC writer did not produce a schema frame.");
+    const prefix = new Uint8Array(8);
+    const view = new DataView(prefix.buffer);
+    view.setInt32(0, -1, true);
+    view.setInt32(4, frame.header.byteLength, true);
+    return concat([prefix, frame.header]);
+  } finally {
+    writer.finish();
+    queue.takeChunks();
+    queue.close();
+  }
+}
+
+async function* decodeRecordBatches(
   chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   signal?: AbortSignal,
 ): AsyncGenerator<RecordBatch, void, unknown> {
-  const bytes = async function* (): AsyncGenerator<Uint8Array> {
-    for await (const chunk of chunks) {
-      signal?.throwIfAborted();
-      yield chunk;
+  let sourceFailed = false;
+  let sourceFailure: unknown;
+  const completeChunks = async function* (): AsyncGenerator<Uint8Array> {
+    try {
+      for await (const chunk of chunks) {
+        signal?.throwIfAborted();
+        yield chunk;
+      }
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      sourceFailed = true;
+      sourceFailure = error;
     }
   };
-  const reader = await RecordBatchReader.from(bytes());
+  let reader: RecordBatchReader;
+  try {
+    reader = await RecordBatchReader.from(completeChunks());
+  } catch (error) {
+    if (sourceFailed) {
+      throw sourceFailure;
+    }
+    throw error;
+  }
   try {
     for await (const batch of reader) {
       signal?.throwIfAborted();
       yield batch;
     }
+  } catch (error) {
+    if (signal?.aborted || !sourceFailed) {
+      throw error;
+    }
   } finally {
     await reader.return?.();
   }
+  if (sourceFailed) {
+    throw sourceFailure;
+  }
+}
+
+export async function* decodeIpcBatches(
+  chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  signal?: AbortSignal,
+): AsyncGenerator<RecordBatch, void, unknown> {
+  yield* decodeRecordBatches(chunks, signal);
 }
 
 export async function* decodeFlightBatches(
@@ -160,7 +210,6 @@ export async function* decodeFlightBatches(
 ): AsyncGenerator<RecordBatch, void, unknown> {
   const bytes = async function* (): AsyncGenerator<Uint8Array> {
     for await (const message of messages) {
-      signal?.throwIfAborted();
       const headerLength = message.dataHeader.byteLength;
       if (headerLength > 0) {
         const prefix = new Uint8Array(8);
@@ -173,15 +222,7 @@ export async function* decodeFlightBatches(
       if (message.dataBody.byteLength > 0) yield message.dataBody;
     }
   };
-  const reader = await RecordBatchReader.from(bytes());
-  try {
-    for await (const batch of reader) {
-      signal?.throwIfAborted();
-      yield batch;
-    }
-  } finally {
-    await reader.return?.();
-  }
+  yield* decodeRecordBatches(bytes(), signal);
 }
 
 export async function flightSchemaFromIpc(schemaBytes: Uint8Array): Promise<Schema> {

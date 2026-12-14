@@ -63,12 +63,13 @@
     "generate:protocol": "node scripts/generate-protocol.mjs",
     "build": "npm run generate:protocol && tsc -p tsconfig.json",
     "test": "npm run build && node --test",
+    "test:pyarrow-interop": "npm run build && node scripts/test-pyarrow-interop.mjs",
     "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-include='dist/**/*.js' --test-coverage-exclude='dist/generated/**' --test-coverage-lines=99 --test-coverage-functions=99 --test-coverage-branches=90",
     "prepack": "npm run build"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",
-    "buffers-protocol": "^0.1.0"
+    "buffers-protocol": ">=0.1.0"
   },
   "peerDependencies": {
     "apache-arrow": "^21.2.0"

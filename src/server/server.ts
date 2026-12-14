@@ -9,7 +9,6 @@ import {
   type ServerWritableStream,
   type UntypedServiceImplementation,
 } from "@grpc/grpc-js";
-import { once } from "node:events";
 import {
   Action,
   ActionType,
@@ -84,6 +83,57 @@ function requestMessages<Request, Response>(call: ServerDuplexStream<Request, Re
   return call.iterator({ destroyOnReturn: false });
 }
 
+function failStream<Request, Response>(
+  call: ServerWritableStream<Request, Response> | ServerDuplexStream<Request, Response>,
+  error: unknown,
+): void {
+  if (call.destroyed) return;
+
+  const failure = grpcError(error);
+  if (typeof call.emit === "function") call.emit("error", failure);
+  else call.destroy(failure);
+}
+
+async function waitForDrain<Request, Response>(
+  call: ServerWritableStream<Request, Response> | ServerDuplexStream<Request, Response>,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) throw signal.reason ?? new Error("Flight request was cancelled.");
+  if (call.destroyed) throw new Error("Flight stream closed before draining.");
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      call.removeListener("drain", onDrain);
+      call.removeListener("close", onClose);
+      call.removeListener("error", onError);
+      call.removeListener("cancelled", onCancelled);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const settle = (error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    const onDrain = () => settle();
+    const onClose = () => settle(signal.reason ?? new Error("Flight stream closed before draining."));
+    const onError = (error: unknown) => settle(error);
+    const onCancelled = () => settle(signal.reason ?? new Error("Flight request was cancelled."));
+    const onAbort = () => settle(signal.reason ?? new Error("Flight request was cancelled."));
+
+    call.once("drain", onDrain);
+    call.once("close", onClose);
+    call.once("error", onError);
+    call.once("cancelled", onCancelled);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    if (signal.aborted) onAbort();
+    else if (call.destroyed) onClose();
+  });
+}
+
 async function writeStream<Request, Response>(
   call: ServerWritableStream<Request, Response> | ServerDuplexStream<Request, Response>,
   result: FlightStream<Response> | Promise<FlightStream<Response>>,
@@ -92,13 +142,12 @@ async function writeStream<Request, Response>(
   try {
     for await (const value of requireStream(result)) {
       context.signal.throwIfAborted();
-      if (!call.write(value)) {
-        await once(call, "drain");
-      }
+      if (!call.write(value)) await waitForDrain(call, context.signal);
     }
     call.end();
   } catch (error) {
-    if (!call.destroyed) call.destroy(grpcError(error));
+    if (context.signal.aborted || call.destroyed || call.writableEnded) return;
+    failStream(call, error);
   }
 }
 
@@ -136,7 +185,7 @@ export class FlightServer {
       handshake: (call: ServerDuplexStream<HandshakeRequest, HandshakeResponse>) => {
         const context = contextFor(call);
         if (producer.handshake === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "Handshake is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "Handshake is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.handshake!(context, requestMessages(call))), context);
@@ -144,7 +193,7 @@ export class FlightServer {
       listFlights: (call: ServerWritableStream<Criteria, FlightInfo>) => {
         const context = contextFor(call);
         if (producer.listFlights === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "ListFlights is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "ListFlights is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.listFlights!(context, call.request)), context);
@@ -173,7 +222,7 @@ export class FlightServer {
       doGet: (call: ServerWritableStream<Ticket, FlightData>) => {
         const context = contextFor(call);
         if (producer.doGet === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoGet is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "DoGet is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.doGet!(context, call.request)), context);
@@ -181,7 +230,7 @@ export class FlightServer {
       doPut: (call: ServerDuplexStream<FlightData, PutResult>) => {
         const context = contextFor(call);
         if (producer.doPut === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoPut is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "DoPut is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.doPut!(context, requestMessages(call))), context);
@@ -189,7 +238,7 @@ export class FlightServer {
       doExchange: (call: ServerDuplexStream<FlightData, FlightData>) => {
         const context = contextFor(call);
         if (producer.doExchange === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoExchange is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "DoExchange is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.doExchange!(context, requestMessages(call))), context);
@@ -197,7 +246,7 @@ export class FlightServer {
       doAction: (call: ServerWritableStream<Action, Result>) => {
         const context = contextFor(call);
         if (producer.doAction === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "DoAction is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "DoAction is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.doAction!(context, call.request)), context);
@@ -205,7 +254,7 @@ export class FlightServer {
       listActions: (call: ServerWritableStream<import("../generated/Flight_pb.js").Empty, ActionType>) => {
         const context = contextFor(call);
         if (producer.listActions === undefined) {
-          call.destroy(grpcError({ code: status.UNIMPLEMENTED, message: "ListActions is not implemented." }));
+          failStream(call, { code: status.UNIMPLEMENTED, message: "ListActions is not implemented." });
           return;
         }
         void writeStream(call, Promise.resolve().then(() => producer.listActions!(context)), context);

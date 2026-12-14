@@ -303,9 +303,19 @@ export class FlightClient {
     };
     let writeFailed = false;
     let writeFailure: unknown;
+    let cancelledByWrite = false;
+    let responseFailed = false;
+    let responseFailure: unknown;
+    const onStreamError = (error: unknown): void => {
+      if (cancelledByWrite || responseFailed) return;
+      responseFailed = true;
+      responseFailure = error;
+    };
+    stream.on("error", onStreamError);
     const writing = write().catch((error: unknown) => {
       writeFailed = true;
       writeFailure = error;
+      cancelledByWrite = true;
       stream.cancel();
     });
     return (async function* () {
@@ -313,9 +323,20 @@ export class FlightClient {
         for await (const result of stream) yield result;
         await writing;
         if (writeFailed) throw writeFailure;
+      } catch (error) {
+        const responseFailedBeforeCancel = responseFailed;
+        const responseFailureBeforeCancel = responseFailure;
+        const writeFailedBeforeCancel = writeFailed;
+        const writeFailureBeforeCancel = writeFailure;
+        stream.cancel();
+        await writing;
+        if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
+        if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
+        throw error;
       } finally {
         stream.cancel();
         await writing;
+        stream.removeListener("error", onStreamError);
       }
     })();
   }
@@ -342,18 +363,39 @@ export class FlightClient {
       };
       let writeFailed = false;
       let writeFailure: unknown;
+      let cancelledByWrite = false;
+      let responseFailed = false;
+      let responseFailure: unknown;
+      const onStreamError = (error: unknown): void => {
+        if (cancelledByWrite || responseFailed) return;
+        responseFailed = true;
+        responseFailure = error;
+      };
+      stream.on("error", onStreamError);
       const writing = write().catch((error: unknown) => {
         writeFailed = true;
         writeFailure = error;
+        cancelledByWrite = true;
         stream.cancel();
       });
       try {
         for await (const batch of decodeFlightBatches(stream, options.signal)) yield batch;
         await writing;
         if (writeFailed) throw writeFailure;
+      } catch (error) {
+        const responseFailedBeforeCancel = responseFailed;
+        const responseFailureBeforeCancel = responseFailure;
+        const writeFailedBeforeCancel = writeFailed;
+        const writeFailureBeforeCancel = writeFailure;
+        stream.cancel();
+        await writing;
+        if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
+        if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
+        throw error;
       } finally {
         stream.cancel();
         await writing;
+        stream.removeListener("error", onStreamError);
       }
     })();
   }
@@ -373,18 +415,39 @@ export class FlightClient {
     const stream = this.stream(this.grpc.handshake(this.metadata(options), options.callOptions), options);
     let writeFailed = false;
     let writeFailure: unknown;
+    let cancelledByWrite = false;
+    let responseFailed = false;
+    let responseFailure: unknown;
+    const onStreamError = (error: unknown): void => {
+      if (cancelledByWrite || responseFailed) return;
+      responseFailed = true;
+      responseFailure = error;
+    };
+    stream.on("error", onStreamError);
     const writing = writeRequests(stream, requests, options.signal).catch((error: unknown) => {
       writeFailed = true;
       writeFailure = error;
+      cancelledByWrite = true;
       stream.cancel();
     });
     try {
       for await (const response of stream) yield response;
       await writing;
       if (writeFailed) throw writeFailure;
+    } catch (error) {
+      const responseFailedBeforeCancel = responseFailed;
+      const responseFailureBeforeCancel = responseFailure;
+      const writeFailedBeforeCancel = writeFailed;
+      const writeFailureBeforeCancel = writeFailure;
+      stream.cancel();
+      await writing;
+      if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
+      if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
+      throw error;
     } finally {
       stream.cancel();
       await writing;
+      stream.removeListener("error", onStreamError);
     }
   }
 

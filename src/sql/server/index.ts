@@ -2,6 +2,9 @@ import { status } from "@grpc/grpc-js";
 import {
   Action,
   ActionType,
+  CloseSessionRequest,
+  CloseSessionResult,
+  CloseSessionResult_Status,
   FlightData,
   FlightDescriptor,
   FlightDescriptor_DescriptorType,
@@ -150,6 +153,41 @@ function unimplemented(name: string): Error & { code: number; details: string } 
   return Object.assign(new Error(message), { code: status.UNIMPLEMENTED, details: message });
 }
 
+function isUnimplemented(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === status.UNIMPLEMENTED;
+}
+
+function closeSessionFallback(
+  invoke: () => FlightStream<Result> | Promise<FlightStream<Result>>,
+  fallback: Result,
+): AsyncGenerator<Result, void, unknown> {
+  return (async function* () {
+    let emitted = false;
+    try {
+      const stream = await invoke();
+      for await (const result of stream) {
+        emitted = true;
+        yield result;
+      }
+      if (!emitted) yield fallback;
+    } catch (error) {
+      if (emitted || !isUnimplemented(error)) throw error;
+      yield fallback;
+    }
+  })();
+}
+
+function closeSessionNotCloseable(action: Action): Result {
+  try {
+    CloseSessionRequest.decode(action.body);
+  } catch (error) {
+    throw invalidArgument(`Invalid CloseSession action: ${errorMessage(error)}`);
+  }
+  return Result.create({
+    body: CloseSessionResult.encode({ status: CloseSessionResult_Status.NOT_CLOSEABLE }),
+  });
+}
+
 function putCommand(command: FlightSqlCommand | undefined): command is FlightSqlPutCommand {
   return command !== undefined && command.type !== "CommandGetSqlInfo" && command.type !== "CommandGetXdbcTypeInfo" &&
     command.type !== "CommandGetCatalogs" && command.type !== "CommandGetDbSchemas" && command.type !== "CommandGetTables" &&
@@ -230,6 +268,11 @@ export class FlightSqlService implements FlightProducer {
   doAction(context: FlightCallContext, action: Action) {
     const sqlAction = decodeAction(action);
     if (sqlAction !== undefined && this.handlers.doAction !== undefined) return this.handlers.doAction(context, sqlAction);
+    if (action.type === "CloseSession") {
+      const fallback = closeSessionNotCloseable(action);
+      if (this.core.doAction === undefined) return [fallback];
+      return closeSessionFallback(() => this.core.doAction!(context, action), fallback);
+    }
     if (this.core.doAction !== undefined) return this.core.doAction(context, action);
     throw unimplemented("DoAction");
   }
