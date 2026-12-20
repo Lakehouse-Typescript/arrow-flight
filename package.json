@@ -1,6 +1,6 @@
 {
   "name": "arrow-flight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Apache Arrow Flight RPC and Flight SQL for TypeScript and JavaScript.",
   "repository": {
     "type": "git",
@@ -56,27 +56,29 @@
     "proto",
     "docs",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],
   "scripts": {
     "generate:protocol": "node scripts/generate-protocol.mjs",
     "build": "npm run generate:protocol && tsc -p tsconfig.json",
-    "test": "npm run build && node --test",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
     "test:pyarrow-interop": "npm run build && node scripts/test-pyarrow-interop.mjs",
-    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-include='dist/**/*.js' --test-coverage-exclude='dist/generated/**' --test-coverage-lines=99 --test-coverage-functions=99 --test-coverage-branches=90",
+    "test:adbc-interop": "npm run build && node scripts/test-adbc-interop.mjs",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-include='dist/**/*.js' --test-coverage-exclude='dist/generated/**' --test-coverage-lines=99 --test-coverage-functions=99 --test-coverage-branches=90 \"test/*.test.mjs\"",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/grpc-js": ">=1.14.7",
     "buffers-protocol": ">=0.1.0"
   },
   "peerDependencies": {
-    "apache-arrow": "^21.2.0"
+    "apache-arrow": ">=21.2.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "apache-arrow": "21.2.0",
-    "typescript": "5.9.3"
+    "@types/node": ">=22.20.5",
+    "apache-arrow": ">=21.2.0",
+    "typescript": ">=5.9.3"
   }
 }
