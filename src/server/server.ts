@@ -25,6 +25,7 @@ import {
   Ticket,
 } from "../generated/Flight_pb.js";
 import { flightServiceDefinition } from "../flight/codec.js";
+import { awaitWithSignal, iterateWithSignal } from "../flight/async.js";
 import type { FlightCallContext, FlightProducer, FlightStream } from "./producer.js";
 
 export interface FlightServerTlsOptions {
@@ -67,15 +68,11 @@ function contextFor(call: ServerUnaryCall<unknown, unknown> | ServerWritableStre
     .on("cancelled", () => controller.abort(new Error("Flight request was cancelled.")));
   return {
     metadata: call.metadata,
+    sendMetadata: (metadata) => call.sendMetadata(metadata),
     peer: call.getPeer(),
     deadline: call.getDeadline(),
     signal: controller.signal,
   };
-}
-
-async function* requireStream<T>(value: FlightStream<T> | Promise<FlightStream<T>>): AsyncGenerator<T, void, unknown> {
-  const stream = await value;
-  yield* stream;
 }
 
 function requestMessages<Request, Response>(call: ServerDuplexStream<Request, Response>): AsyncIterable<Request> {
@@ -107,7 +104,6 @@ async function waitForDrain<Request, Response>(
       call.removeListener("drain", onDrain);
       call.removeListener("close", onClose);
       call.removeListener("error", onError);
-      call.removeListener("cancelled", onCancelled);
       signal.removeEventListener("abort", onAbort);
     };
     const settle = (error?: unknown) => {
@@ -120,13 +116,11 @@ async function waitForDrain<Request, Response>(
     const onDrain = () => settle();
     const onClose = () => settle(signal.reason ?? new Error("Flight stream closed before draining."));
     const onError = (error: unknown) => settle(error);
-    const onCancelled = () => settle(signal.reason ?? new Error("Flight request was cancelled."));
     const onAbort = () => settle(signal.reason ?? new Error("Flight request was cancelled."));
 
     call.once("drain", onDrain);
     call.once("close", onClose);
     call.once("error", onError);
-    call.once("cancelled", onCancelled);
     signal.addEventListener("abort", onAbort, { once: true });
 
     if (signal.aborted) onAbort();
@@ -140,7 +134,8 @@ async function writeStream<Request, Response>(
   context: FlightCallContext,
 ): Promise<void> {
   try {
-    for await (const value of requireStream(result)) {
+    const stream = await awaitWithSignal(result, context.signal);
+    for await (const value of iterateWithSignal(stream, context.signal)) {
       context.signal.throwIfAborted();
       if (!call.write(value)) await waitForDrain(call, context.signal);
     }
@@ -167,6 +162,9 @@ export class FlightServer {
   private readonly server: Server;
   private readonly credentials: ServerCredentialsType;
   private boundAddress: string | undefined;
+  private starting: Promise<number> | undefined;
+  private closing: Promise<void> | undefined;
+  private closed = false;
 
   constructor(producer: FlightProducer, options: FlightServerOptions = {}) {
     this.producer = producer;
@@ -263,31 +261,52 @@ export class FlightServer {
   }
 
   start(address: string): Promise<number> {
-    if (this.boundAddress !== undefined) return Promise.reject(new Error("Flight server has already started."));
-    return new Promise((resolve, reject) => {
+    if (this.closed || this.closing !== undefined) return Promise.reject(new Error("Flight server is closed."));
+    if (this.boundAddress !== undefined || this.starting !== undefined) {
+      return Promise.reject(new Error("Flight server has already started."));
+    }
+    const starting = new Promise<number>((resolve, reject) => {
       this.server.bindAsync(address, this.credentials, (error, port) => {
         if (error !== null) {
           reject(error);
+          return;
+        }
+        if (this.closed) {
+          this.server.forceShutdown();
+          reject(new Error("Flight server is closed."));
           return;
         }
         this.boundAddress = address;
         resolve(port);
       });
     });
+    this.starting = starting.finally(() => { this.starting = undefined; });
+    return this.starting;
   }
 
-  async close(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      this.server.tryShutdown((error) => {
-        if (error !== undefined) {
-          this.server.forceShutdown();
-          reject(error);
-        } else resolve();
-      });
-    });
+  close(): Promise<void> {
+    if (this.closing !== undefined) return this.closing;
+    if (this.closed) return Promise.resolve();
+    this.closing = (async () => {
+      if (this.starting !== undefined) await this.starting.catch(() => undefined);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          this.server.tryShutdown((error) => {
+            if (error !== undefined) {
+              this.server.forceShutdown();
+              reject(error);
+            } else resolve();
+          });
+        });
+      } finally {
+        this.closed = true;
+      }
+    })();
+    return this.closing;
   }
 
   forceShutdown(): void {
+    this.closed = true;
     this.server.forceShutdown();
   }
 }

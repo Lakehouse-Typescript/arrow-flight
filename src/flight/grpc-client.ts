@@ -4,6 +4,7 @@ import {
   type ChannelCredentials,
   type ClientDuplexStream,
   type ClientReadableStream,
+  type ClientUnaryCall,
   type ClientOptions,
   Metadata,
 } from "@grpc/grpc-js";
@@ -73,8 +74,8 @@ export class FlightGrpcClient extends Client {
     metadata: Metadata,
     options: CallOptions | undefined,
     callback: (error: Error | null, response?: FlightInfo) => void,
-  ): void {
-    this.makeUnaryRequest(
+  ): ClientUnaryCall {
+    return this.makeUnaryRequest(
       method.getFlightInfo,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
       FlightInfo.decode,
@@ -90,8 +91,8 @@ export class FlightGrpcClient extends Client {
     metadata: Metadata,
     options: CallOptions | undefined,
     callback: (error: Error | null, response?: PollInfo) => void,
-  ): void {
-    this.makeUnaryRequest(
+  ): ClientUnaryCall {
+    return this.makeUnaryRequest(
       method.pollFlightInfo,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
       PollInfo.decode,
@@ -107,8 +108,8 @@ export class FlightGrpcClient extends Client {
     metadata: Metadata,
     options: CallOptions | undefined,
     callback: (error: Error | null, response?: SchemaResult) => void,
-  ): void {
-    this.makeUnaryRequest(
+  ): ClientUnaryCall {
+    return this.makeUnaryRequest(
       method.getSchema,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
       SchemaResult.decode,

@@ -17,6 +17,8 @@ import type {
 
 export interface FlightCallContext {
   readonly metadata: Metadata;
+  /** Send initial response metadata before returning or yielding a response. */
+  readonly sendMetadata?: (metadata: Metadata) => void;
   readonly peer: string;
   readonly deadline: Date | number;
   readonly signal: AbortSignal;

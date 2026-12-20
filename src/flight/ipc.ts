@@ -1,9 +1,11 @@
-import { util, type RecordBatch, type Schema } from "apache-arrow";
+import { DataType, RecordBatch, util, type Schema } from "apache-arrow";
 import { AsyncByteQueue } from "apache-arrow/io/stream";
 import { Message } from "apache-arrow/ipc/metadata/message";
 import { RecordBatchReader } from "apache-arrow/ipc/reader";
 import { RecordBatchStreamWriter } from "apache-arrow/ipc/writer";
+import { _InternalEmptyPlaceholderRecordBatch } from "apache-arrow/recordbatch";
 import { FlightData, type FlightDescriptor } from "../generated/Flight_pb.js";
+import { closeIterator, iterateWithSignal, nextWithSignal } from "./async.js";
 
 class IpcChunkQueue extends AsyncByteQueue {
   takeChunks(): Uint8Array[] {
@@ -71,6 +73,29 @@ function flightData(frame: IpcFrame, descriptor?: FlightDescriptor): FlightData 
   });
 }
 
+function canonicalSchema(schema: Schema): Schema {
+  const bytes = flightSchemaToIpc(schema);
+  const message = Message.decode(bytes.subarray(8));
+  if (!message.isSchema()) throw new Error("Arrow IPC message does not contain a schema.");
+  return message.header();
+}
+
+function matchingDecimalTypes(left: DataType, right: DataType): boolean {
+  if (left === right) return true;
+  if (DataType.isDecimal(left) || DataType.isDecimal(right)) {
+    return DataType.isDecimal(left) && DataType.isDecimal(right) &&
+      left.scale === right.scale && left.precision === right.precision && left.bitWidth === right.bitWidth;
+  }
+  if (DataType.isDictionary(left) || DataType.isDictionary(right)) {
+    return DataType.isDictionary(left) && DataType.isDictionary(right) &&
+      matchingDecimalTypes(left.dictionary, right.dictionary);
+  }
+  const leftChildren = left.children ?? [];
+  const rightChildren = right.children ?? [];
+  return leftChildren.length === rightChildren.length &&
+    leftChildren.every((field, index) => matchingDecimalTypes(field.type, rightChildren[index]!.type));
+}
+
 export interface EncodeFlightBatchesOptions {
   readonly schema?: Schema;
   readonly descriptor?: FlightDescriptor;
@@ -88,16 +113,24 @@ export async function* encodeFlightBatches(
     : (async function* () { yield* batches as Iterable<RecordBatch>; })()[Symbol.asyncIterator]();
   let firstBatch: RecordBatch | undefined;
   let schema = options.schema;
+  let completed = false;
+  let failed = false;
 
   try {
+    options.signal?.throwIfAborted();
     if (schema === undefined) {
-      const first = await iterator.next();
-      if (first.done) throw new Error("A schema is required to encode an empty Flight batch stream.");
+      const first = await nextWithSignal(iterator, options.signal);
+      if (first.done) {
+        completed = true;
+        throw new Error("A schema is required to encode an empty Flight batch stream.");
+      }
       firstBatch = first.value;
       schema = firstBatch.schema;
     }
 
     const writer = new RecordBatchStreamWriter({ autoDestroy: false }).reset(queue, schema);
+    const acceptedSchemas = new WeakSet<Schema>([schema]);
+    let canonical: Schema | undefined;
     let descriptor = options.descriptor;
     const initialFrames = readFrames(concat(queue.takeChunks()));
     for (const frame of initialFrames) {
@@ -109,8 +142,25 @@ export async function* encodeFlightBatches(
 
     const writeBatch = (batch: RecordBatch): FlightData[] => {
       options.signal?.throwIfAborted();
-      if (!util.compareSchemas(batch.schema, schema!)) throw new Error("All Flight batches must use the stream schema.");
-      writer.write(batch);
+      if (!acceptedSchemas.has(batch.schema)) {
+        // Arrow's comparator checks the decimal constructor, but not its scale,
+        // precision, or bit width. Those parameters affect the stream layout.
+        if (schema!.fields.length !== batch.schema.fields.length ||
+          !schema!.fields.every((field, index) => matchingDecimalTypes(field.type, batch.schema.fields[index]!.type))) {
+          throw new Error("All Flight batches must use the stream schema.");
+        }
+        // Arrow's comparator can distinguish a decoded type from its concrete
+        // subclass. Compare their IPC representations when needed.
+        if (!util.compareSchemas(schema!, batch.schema)) {
+          canonical ??= canonicalSchema(schema!);
+          if (!util.compareSchemas(canonical, canonicalSchema(batch.schema))) {
+            throw new Error("All Flight batches must use the stream schema.");
+          }
+        }
+        acceptedSchemas.add(batch.schema);
+      }
+      const aligned = batch.schema === schema ? batch : new RecordBatch(schema!, batch.data, batch.metadata);
+      writer.write(aligned);
       const frames = readFrames(concat(queue.takeChunks()));
       return frames.map((frame) => flightData(frame));
     };
@@ -120,16 +170,25 @@ export async function* encodeFlightBatches(
     }
     for (;;) {
       options.signal?.throwIfAborted();
-      const next = await iterator.next();
-      if (next.done) break;
+      const next = await nextWithSignal(iterator, options.signal);
+      if (next.done) {
+        completed = true;
+        break;
+      }
       for (const message of writeBatch(next.value)) yield message;
     }
 
     writer.finish();
     queue.takeChunks();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await iterator.return?.();
-    queue.close();
+    try {
+      if (!completed) await closeIterator(iterator, options.signal, failed);
+    } finally {
+      queue.close();
+    }
   }
 }
 
@@ -159,7 +218,7 @@ async function* decodeRecordBatches(
   let sourceFailure: unknown;
   const completeChunks = async function* (): AsyncGenerator<Uint8Array> {
     try {
-      for await (const chunk of chunks) {
+      for await (const chunk of iterateWithSignal(chunks, signal)) {
         signal?.throwIfAborted();
         yield chunk;
       }
@@ -183,7 +242,7 @@ async function* decodeRecordBatches(
   try {
     for await (const batch of reader) {
       signal?.throwIfAborted();
-      yield batch;
+      if (!(batch instanceof _InternalEmptyPlaceholderRecordBatch)) yield batch;
     }
   } catch (error) {
     if (signal?.aborted || !sourceFailed) {
@@ -209,7 +268,7 @@ export async function* decodeFlightBatches(
   signal?: AbortSignal,
 ): AsyncGenerator<RecordBatch, void, unknown> {
   const bytes = async function* (): AsyncGenerator<Uint8Array> {
-    for await (const message of messages) {
+    for await (const message of iterateWithSignal(messages, signal)) {
       const headerLength = message.dataHeader.byteLength;
       if (headerLength > 0) {
         const prefix = new Uint8Array(8);
@@ -227,6 +286,10 @@ export async function* decodeFlightBatches(
 
 export async function flightSchemaFromIpc(schemaBytes: Uint8Array): Promise<Schema> {
   const reader = await RecordBatchReader.from(schemaBytes);
-  await reader.open();
-  return reader.schema;
+  try {
+    await reader.open();
+    return reader.schema;
+  } finally {
+    await reader.cancel();
+  }
 }

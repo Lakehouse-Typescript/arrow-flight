@@ -51,27 +51,29 @@ async function firstResult<T>(
   codec: MessageCodec<T>,
   expectedName: string,
 ): Promise<T> {
-  for await (const result of results) {
-    const any = decodeAny(result.body);
-    const actualName = anyTypeName(any.typeUrl);
-    if (actualName !== expectedName) {
-      throw new Error(`Expected ${expectedName} from Flight SQL, received ${actualName}.`);
-    }
-    return codec.decode(any.value);
+  let result: Result | undefined;
+  for await (const value of results) result ??= value;
+  if (result === undefined) throw new Error(`Flight SQL did not return ${expectedName}.`);
+  const any = decodeAny(result.body);
+  const actualName = anyTypeName(any.typeUrl);
+  if (actualName !== expectedName) {
+    throw new Error(`Expected ${expectedName} from Flight SQL, received ${actualName}.`);
   }
-  throw new Error(`Flight SQL did not return ${expectedName}.`);
+  return codec.decode(any.value);
 }
 
 async function firstRawResult<T>(results: AsyncIterable<Result>, codec: MessageCodec<T>, expectedName: string): Promise<T> {
-  for await (const result of results) return codec.decode(result.body);
-  throw new Error(`Flight did not return ${expectedName}.`);
+  let result: Result | undefined;
+  for await (const value of results) result ??= value;
+  if (result === undefined) throw new Error(`Flight did not return ${expectedName}.`);
+  return codec.decode(result.body);
 }
 
-async function putCommand(
+async function* putCommand(
   client: FlightClient,
   descriptor: FlightDescriptor,
   options: FlightCallOptions,
-): Promise<PutResult[]> {
+): AsyncGenerator<PutResult, void, unknown> {
   const stream = client.doPut(options);
   const first = FlightData.create({
     flightDescriptor: descriptor,
@@ -80,13 +82,17 @@ async function putCommand(
     dataBody: new Uint8Array(0),
   });
   stream.end(first);
-  const results: PutResult[] = [];
-  for await (const result of stream) results.push(result);
-  return results;
+  yield* stream;
 }
 
-async function firstPutResult(results: readonly PutResult[]): Promise<PutResult> {
-  const result = results[0];
+async function firstOptionalPutResult(results: AsyncIterable<PutResult>): Promise<PutResult | undefined> {
+  let first: PutResult | undefined;
+  for await (const result of results) first ??= result;
+  return first;
+}
+
+async function firstPutResult(results: AsyncIterable<PutResult>): Promise<PutResult> {
+  const result = await firstOptionalPutResult(results);
   if (result === undefined) throw new Error("Flight SQL closed DoPut without returning a result.");
   return result;
 }
@@ -364,14 +370,14 @@ export class FlightSqlClient {
   async executeUpdate(query: string, transactionId?: Uint8Array, options: FlightCallOptions = {}): Promise<bigint> {
     const request = sql.CommandStatementUpdate.create({ query, ...(transactionId === undefined ? {} : { transactionId }) });
     const descriptor = command("CommandStatementUpdate", sql.CommandStatementUpdate, request);
-    const result = await firstPutResult(await putCommand(this.flight, descriptor, options));
+    const result = await firstPutResult(putCommand(this.flight, descriptor, options));
     return sql.DoPutUpdateResult.decode(result.appMetadata).recordCount;
   }
 
   async executePreparedStatementUpdate(handle: Uint8Array, options: FlightCallOptions = {}): Promise<bigint> {
     const request = sql.CommandPreparedStatementUpdate.create({ preparedStatementHandle: handle });
     const descriptor = command("CommandPreparedStatementUpdate", sql.CommandPreparedStatementUpdate, request);
-    const result = await firstPutResult(await putCommand(this.flight, descriptor, options));
+    const result = await firstPutResult(putCommand(this.flight, descriptor, options));
     return sql.DoPutUpdateResult.decode(result.appMetadata).recordCount;
   }
 
@@ -381,7 +387,7 @@ export class FlightSqlClient {
     options: FlightBatchOptions = {},
   ): Promise<bigint> {
     const descriptor = command("CommandStatementIngest", sql.CommandStatementIngest, request);
-    const result = await firstPutResult(await this.collectBatchPut(descriptor, batches, options));
+    const result = await firstPutResult(this.flight.doPutBatches(descriptor, batches, options));
     return sql.DoPutUpdateResult.decode(result.appMetadata).recordCount;
   }
 
@@ -520,16 +526,6 @@ export class FlightSqlClient {
     return actions;
   }
 
-  private async collectBatchPut(
-    descriptor: FlightDescriptor,
-    batches: AsyncIterable<RecordBatch> | Iterable<RecordBatch>,
-    options: FlightBatchOptions,
-  ): Promise<PutResult[]> {
-    const results: PutResult[] = [];
-    for await (const result of this.flight.doPutBatches(descriptor, batches, options)) results.push(result);
-    return results;
-  }
-
   async bindPreparedStatement(
     handle: Uint8Array,
     batches: AsyncIterable<RecordBatch> | Iterable<RecordBatch>,
@@ -537,8 +533,7 @@ export class FlightSqlClient {
   ): Promise<sql.DoPutPreparedStatementResult | undefined> {
     const request = sql.CommandPreparedStatementQuery.create({ preparedStatementHandle: handle });
     const descriptor = command("CommandPreparedStatementQuery", sql.CommandPreparedStatementQuery, request);
-    const results = await this.collectBatchPut(descriptor, batches, options);
-    const result = results[0];
+    const result = await firstOptionalPutResult(this.flight.doPutBatches(descriptor, batches, options));
     return result === undefined || result.appMetadata.byteLength === 0
       ? undefined
       : sql.DoPutPreparedStatementResult.decode(result.appMetadata);

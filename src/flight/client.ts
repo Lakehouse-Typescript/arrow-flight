@@ -5,8 +5,9 @@ import {
   type ChannelOptions,
   type ClientDuplexStream,
   type ClientReadableStream,
+  type ClientUnaryCall,
+  type ServiceError,
 } from "@grpc/grpc-js";
-import { once } from "node:events";
 import type { RecordBatch, Schema } from "apache-arrow";
 import {
   Action,
@@ -32,6 +33,7 @@ import {
 import { FlightError } from "../errors.js";
 import { decodeFlightBatches, decodeIpcBatches, encodeFlightBatches } from "./ipc.js";
 import { FlightGrpcClient } from "./grpc-client.js";
+import { awaitWithSignal, iterateWithSignal } from "./async.js";
 
 export interface FlightTlsOptions {
   readonly rootCerts?: Uint8Array;
@@ -44,19 +46,51 @@ export interface FlightClientOptions {
   readonly tls?: boolean | FlightTlsOptions;
   readonly channelOptions?: ChannelOptions;
   readonly metadata?: Metadata;
+  /** Configure credentials and metadata for a remote endpoint explicitly. */
+  readonly endpointOptions?: (uri: string, options: FlightCallOptions) => FlightClientOptions | Promise<FlightClientOptions>;
 }
 
 export interface FlightCallOptions {
   readonly metadata?: Metadata;
+  /** Receives the initial gRPC response metadata for this call. */
+  readonly responseMetadata?: Metadata;
   readonly callOptions?: CallOptions;
   readonly signal?: AbortSignal;
 }
 
 export interface FlightBatchOptions extends FlightCallOptions {
   readonly schema?: Schema;
+  /** Descriptor for the first DoExchange message. */
+  readonly descriptor?: FlightDescriptor;
 }
 
 const DEFAULT_MAX_GRPC_MESSAGE_LENGTH = 64 * 1024 * 1024;
+const HTTP_ERROR_BODY_LIMIT = 4096;
+const HTTP_ERROR_BODY_TIMEOUT_MS = 250;
+
+async function httpErrorBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const timeout = setTimeout(() => { void reader.cancel().catch(() => undefined); }, HTTP_ERROR_BODY_TIMEOUT_MS);
+  try {
+    while (length < HTTP_ERROR_BODY_LIMIT) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, HTTP_ERROR_BODY_LIMIT - length);
+      chunks.push(chunk);
+      length += chunk.byteLength;
+    }
+  } catch {
+    // The status remains useful when the diagnostic body ends early.
+  } finally {
+    clearTimeout(timeout);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, length));
+}
 
 function credentials(options: FlightClientOptions): ChannelCredentials {
   if (options.credentials !== undefined) return options.credentials;
@@ -85,16 +119,127 @@ function bindAbort<T extends ClientReadableStream<unknown> | ClientDuplexStream<
   return stream;
 }
 
-async function writeRequests<Request>(
-  stream: ClientDuplexStream<Request, unknown>,
-  requests: AsyncIterable<Request>,
+function captureResponseMetadata<T extends ClientUnaryCall | ClientReadableStream<unknown>>(
+  call: T,
+  target?: Metadata,
+): T {
+  if (target !== undefined) call.once("metadata", (metadata: Metadata) => target.merge(metadata));
+  return call;
+}
+
+function unaryCall<T>(
+  start: (callback: (error: Error | null, response?: T) => void) => ClientUnaryCall,
+  responseName: string,
   signal?: AbortSignal,
-): Promise<void> {
-  for await (const request of requests) {
+  responseMetadata?: Metadata,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    if (!stream.write(request)) await once(stream, "drain");
+    let call: ClientUnaryCall | undefined;
+    const onAbort = () => {
+      call?.cancel();
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      call = captureResponseMetadata(start((error, response) => {
+        signal?.removeEventListener("abort", onAbort);
+        if (error !== null) reject(new FlightError(error as ServiceError));
+        else if (response === undefined) reject(new Error(`Flight returned no ${responseName} response.`));
+        else resolve(response);
+      }), responseMetadata);
+      if (signal?.aborted) onAbort();
+    } catch (error) {
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    }
+  });
+}
+
+async function waitForDrain<Request, Response>(
+  stream: ClientDuplexStream<Request, Response>,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      stream.removeListener("drain", onDrain);
+      stream.removeListener("error", onError);
+      stream.removeListener("close", onClose);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onError = (error: unknown) => { cleanup(); reject(error); };
+    const onClose = () => onError(new Error("Flight stream closed before draining."));
+    const onAbort = () => onError(signal.reason);
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else if (stream.destroyed) onClose();
+  });
+}
+
+async function* duplexResponses<Request, Response, Output>(
+  stream: ClientDuplexStream<Request, Response>,
+  requests: (signal: AbortSignal) => AsyncIterable<Request>,
+  read: (signal: AbortSignal) => AsyncIterable<Output>,
+  signal?: AbortSignal,
+): AsyncGenerator<Output, void, unknown> {
+  const controller = new AbortController();
+  const combined = signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]);
+  let writeComplete = false;
+  let writeFailed = false;
+  let writeFailure: unknown;
+  let responseFailed = false;
+  let responseFailure: unknown;
+  let cancelledByWrite = false;
+  const onStreamError = (error: unknown) => {
+    if (!cancelledByWrite && !responseFailed) {
+      responseFailed = true;
+      responseFailure = error;
+    }
+  };
+  stream.on("error", onStreamError);
+  const writing = (async () => {
+    for await (const request of iterateWithSignal(requests(combined), combined)) {
+      combined.throwIfAborted();
+      if (!stream.write(request)) await waitForDrain(stream, combined);
+    }
+    combined.throwIfAborted();
+    writeComplete = true;
+    stream.end();
+  })().catch((error: unknown) => {
+    if (controller.signal.aborted) return;
+    writeFailed = true;
+    writeFailure = error;
+    cancelledByWrite = true;
+    stream.cancel();
+  });
+  try {
+    yield* read(combined);
+    if (!writeComplete && !writeFailed) {
+      controller.abort(new Error("Flight response closed before the request completed."));
+    }
+    await writing;
+    if (signal?.aborted) throw signal.reason;
+    if (writeFailed) throw writeFailure;
+    if (!writeComplete) throw controller.signal.reason;
+  } catch (error) {
+    controller.abort(error);
+    stream.cancel();
+    await writing;
+    if (signal?.aborted) throw signal.reason;
+    if (responseFailed && !cancelledByWrite) throw responseFailure;
+    if (writeFailed) throw writeFailure;
+    throw error;
+  } finally {
+    controller.abort(new Error("Flight stream closed."));
+    stream.cancel();
+    await writing;
+    stream.removeListener("error", onStreamError);
   }
-  stream.end();
 }
 
 export function pathDescriptor(...path: string[]): FlightDescriptor {
@@ -137,7 +282,10 @@ export class FlightClient {
 
   private metadata(options: FlightCallOptions): Metadata {
     const metadata = this.defaultMetadata.clone();
-    if (options.metadata !== undefined) metadata.merge(options.metadata);
+    if (options.metadata !== undefined) {
+      for (const key of Object.keys(options.metadata.getMap())) metadata.remove(key);
+      metadata.merge(options.metadata);
+    }
     return metadata;
   }
 
@@ -145,37 +293,22 @@ export class FlightClient {
     value: T,
     options: FlightCallOptions,
   ): T {
-    return bindAbort(value, options.signal);
+    return captureResponseMetadata(bindAbort(value, options.signal), options.responseMetadata);
   }
 
   getFlightInfo(descriptor: FlightDescriptor, options: FlightCallOptions = {}): Promise<FlightInfo> {
-    return new Promise((resolve, reject) => {
-      this.grpc.getFlightInfo(descriptor, this.metadata(options), options.callOptions, (error, response) => {
-        if (error !== null) reject(new FlightError(error as import("@grpc/grpc-js").ServiceError));
-        else if (response === undefined) reject(new Error("Flight returned no FlightInfo response."));
-        else resolve(response);
-      });
-    });
+    return unaryCall((callback) => this.grpc.getFlightInfo(descriptor, this.metadata(options), options.callOptions, callback),
+      "FlightInfo", options.signal, options.responseMetadata);
   }
 
   pollFlightInfo(descriptor: FlightDescriptor, options: FlightCallOptions = {}): Promise<PollInfo> {
-    return new Promise((resolve, reject) => {
-      this.grpc.pollFlightInfo(descriptor, this.metadata(options), options.callOptions, (error, response) => {
-        if (error !== null) reject(new FlightError(error as import("@grpc/grpc-js").ServiceError));
-        else if (response === undefined) reject(new Error("Flight returned no PollInfo response."));
-        else resolve(response);
-      });
-    });
+    return unaryCall((callback) => this.grpc.pollFlightInfo(descriptor, this.metadata(options), options.callOptions, callback),
+      "PollInfo", options.signal, options.responseMetadata);
   }
 
   getSchema(descriptor: FlightDescriptor, options: FlightCallOptions = {}): Promise<SchemaResult> {
-    return new Promise((resolve, reject) => {
-      this.grpc.getSchema(descriptor, this.metadata(options), options.callOptions, (error, response) => {
-        if (error !== null) reject(new FlightError(error as import("@grpc/grpc-js").ServiceError));
-        else if (response === undefined) reject(new Error("Flight returned no SchemaResult response."));
-        else resolve(response);
-      });
-    });
+    return unaryCall((callback) => this.grpc.getSchema(descriptor, this.metadata(options), options.callOptions, callback),
+      "SchemaResult", options.signal, options.responseMetadata);
   }
 
   listFlights(criteria: Criteria = Criteria.create(), options: FlightCallOptions = {}): AsyncIterable<FlightInfo> {
@@ -191,6 +324,7 @@ export class FlightClient {
   }
 
   async *doGetEndpointBatches(endpoint: FlightEndpoint, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
+    options.signal?.throwIfAborted();
     const ticketValue = endpoint.ticket;
     const locations = endpoint.location ?? [];
     const reusable = locations.some(({ uri }) => uri === "" || uri.startsWith("arrow-flight-reuse-connection://"));
@@ -206,10 +340,12 @@ export class FlightClient {
     };
 
     for (const { uri } of locations) {
+      options.signal?.throwIfAborted();
       if (uri === "" || uri.startsWith("arrow-flight-reuse-connection://")) continue;
       try {
+        const endpointOptions = await awaitWithSignal(this.clientOptions.endpointOptions?.(uri, options) ?? {}, options.signal);
         if (/^https?:\/\//i.test(uri)) {
-          for await (const batch of this.httpEndpointBatches(uri, options)) {
+          for await (const batch of this.httpEndpointBatches(uri, options, endpointOptions.metadata)) {
             delivered = true;
             yield batch;
           }
@@ -217,22 +353,27 @@ export class FlightClient {
         }
 
         const { target, tls } = grpcLocation(uri);
-        const remoteTls = tls && typeof this.clientOptions.tls === "object"
-          ? this.clientOptions.tls
-          : tls;
         const remote = new FlightClient(target, {
-          ...(this.clientOptions.credentials === undefined ? {} : { credentials: this.clientOptions.credentials }),
-          ...(this.clientOptions.channelOptions === undefined ? {} : { channelOptions: this.clientOptions.channelOptions }),
-          ...(this.clientOptions.credentials === undefined ? { tls: remoteTls } : {}),
-          metadata: this.defaultMetadata,
+          ...endpointOptions,
+          tls: endpointOptions.tls ?? tls,
         });
         try {
-          yield* local(remote);
+          const { metadata: _metadata, callOptions, ...remaining } = options;
+          const { credentials: _credentials, ...safeCallOptions } = callOptions ?? {};
+          if (ticketValue === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
+          for await (const batch of remote.doGetBatches(ticketValue, {
+            ...remaining,
+            ...(callOptions === undefined ? {} : { callOptions: safeCallOptions }),
+          })) {
+            delivered = true;
+            yield batch;
+          }
           return;
         } finally {
           remote.close();
         }
       } catch (error) {
+        options.signal?.throwIfAborted();
         lastError = error;
         if (delivered) throw error;
       }
@@ -246,21 +387,23 @@ export class FlightClient {
     throw new Error("Flight endpoint does not contain a supported location.");
   }
 
-  private async *httpEndpointBatches(uri: string, options: FlightCallOptions): AsyncGenerator<RecordBatch, void, unknown> {
+  private async *httpEndpointBatches(uri: string, options: FlightCallOptions, metadata?: Metadata): AsyncGenerator<RecordBatch, void, unknown> {
     const headers = new Headers({ accept: "application/vnd.apache.arrow.stream, application/octet-stream;q=0.9" });
-    for (const [key, rawValue] of Object.entries(this.metadata(options).getMap())) {
+    for (const [key, rawValue] of Object.entries(metadata?.getMap() ?? {})) {
       headers.set(key, Buffer.isBuffer(rawValue) ? rawValue.toString("base64") : rawValue);
     }
     const response = await fetch(uri, {
       headers,
+      redirect: "error",
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     if (!response.ok) {
-      const body = await response.text().catch(() => "");
+      const body = await httpErrorBody(response);
       throw new Error(`Flight HTTP endpoint returned ${response.status} ${response.statusText}${body ? `: ${body}` : ""}`);
     }
     const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (contentType !== undefined && contentType !== "application/vnd.apache.arrow.stream" && contentType !== "application/octet-stream") {
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(`Flight HTTP endpoint returned unsupported content type ${contentType}.`);
     }
     if (response.body === null) throw new Error("Flight HTTP endpoint returned an empty response body.");
@@ -285,119 +428,33 @@ export class FlightClient {
     return this.stream(this.grpc.doPut(this.metadata(options), options.callOptions), options);
   }
 
-  doPutBatches(
+  async *doPutBatches(
     descriptor: FlightDescriptor,
     batches: AsyncIterable<RecordBatch> | Iterable<RecordBatch>,
     options: FlightBatchOptions = {},
-  ): AsyncIterable<PutResult> {
+  ): AsyncGenerator<PutResult, void, unknown> {
     const stream = this.doPut(options);
-    const write = async (): Promise<void> => {
-      for await (const data of encodeFlightBatches(batches, {
-        descriptor,
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-        ...(options.schema === undefined ? {} : { schema: options.schema }),
-      })) {
-        if (!stream.write(data)) await once(stream, "drain");
-      }
-      stream.end();
-    };
-    let writeFailed = false;
-    let writeFailure: unknown;
-    let cancelledByWrite = false;
-    let responseFailed = false;
-    let responseFailure: unknown;
-    const onStreamError = (error: unknown): void => {
-      if (cancelledByWrite || responseFailed) return;
-      responseFailed = true;
-      responseFailure = error;
-    };
-    stream.on("error", onStreamError);
-    const writing = write().catch((error: unknown) => {
-      writeFailed = true;
-      writeFailure = error;
-      cancelledByWrite = true;
-      stream.cancel();
-    });
-    return (async function* () {
-      try {
-        for await (const result of stream) yield result;
-        await writing;
-        if (writeFailed) throw writeFailure;
-      } catch (error) {
-        const responseFailedBeforeCancel = responseFailed;
-        const responseFailureBeforeCancel = responseFailure;
-        const writeFailedBeforeCancel = writeFailed;
-        const writeFailureBeforeCancel = writeFailure;
-        stream.cancel();
-        await writing;
-        if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
-        if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
-        throw error;
-      } finally {
-        stream.cancel();
-        await writing;
-        stream.removeListener("error", onStreamError);
-      }
-    })();
+    yield* duplexResponses(stream, (signal) => encodeFlightBatches(batches, {
+      descriptor,
+      signal,
+      ...(options.schema === undefined ? {} : { schema: options.schema }),
+    }), () => stream, options.signal);
   }
 
   doExchange(options: FlightCallOptions = {}): ClientDuplexStream<FlightData, FlightData> {
     return this.stream(this.grpc.doExchange(this.metadata(options), options.callOptions), options);
   }
 
-  doExchangeBatches(
+  async *doExchangeBatches(
     batches: AsyncIterable<RecordBatch> | Iterable<RecordBatch>,
     options: FlightBatchOptions = {},
-  ): AsyncIterable<RecordBatch> {
-    const client = this;
-    return (async function* (): AsyncGenerator<RecordBatch, void, unknown> {
-      const stream = client.doExchange(options);
-      const write = async (): Promise<void> => {
-        for await (const data of encodeFlightBatches(batches, {
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-          ...(options.schema === undefined ? {} : { schema: options.schema }),
-        })) {
-          if (!stream.write(data)) await once(stream, "drain");
-        }
-        stream.end();
-      };
-      let writeFailed = false;
-      let writeFailure: unknown;
-      let cancelledByWrite = false;
-      let responseFailed = false;
-      let responseFailure: unknown;
-      const onStreamError = (error: unknown): void => {
-        if (cancelledByWrite || responseFailed) return;
-        responseFailed = true;
-        responseFailure = error;
-      };
-      stream.on("error", onStreamError);
-      const writing = write().catch((error: unknown) => {
-        writeFailed = true;
-        writeFailure = error;
-        cancelledByWrite = true;
-        stream.cancel();
-      });
-      try {
-        for await (const batch of decodeFlightBatches(stream, options.signal)) yield batch;
-        await writing;
-        if (writeFailed) throw writeFailure;
-      } catch (error) {
-        const responseFailedBeforeCancel = responseFailed;
-        const responseFailureBeforeCancel = responseFailure;
-        const writeFailedBeforeCancel = writeFailed;
-        const writeFailureBeforeCancel = writeFailure;
-        stream.cancel();
-        await writing;
-        if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
-        if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
-        throw error;
-      } finally {
-        stream.cancel();
-        await writing;
-        stream.removeListener("error", onStreamError);
-      }
-    })();
+  ): AsyncGenerator<RecordBatch, void, unknown> {
+    const stream = this.doExchange(options);
+    yield* duplexResponses(stream, (signal) => encodeFlightBatches(batches, {
+      signal,
+      ...(options.schema === undefined ? {} : { schema: options.schema }),
+      ...(options.descriptor === undefined ? {} : { descriptor: options.descriptor }),
+    }), (signal) => decodeFlightBatches(stream, signal), options.signal);
   }
 
   doAction(action: Action, options: FlightCallOptions = {}): AsyncIterable<Result> {
@@ -413,42 +470,7 @@ export class FlightClient {
     options: FlightCallOptions = {},
   ): AsyncGenerator<HandshakeResponse, void, unknown> {
     const stream = this.stream(this.grpc.handshake(this.metadata(options), options.callOptions), options);
-    let writeFailed = false;
-    let writeFailure: unknown;
-    let cancelledByWrite = false;
-    let responseFailed = false;
-    let responseFailure: unknown;
-    const onStreamError = (error: unknown): void => {
-      if (cancelledByWrite || responseFailed) return;
-      responseFailed = true;
-      responseFailure = error;
-    };
-    stream.on("error", onStreamError);
-    const writing = writeRequests(stream, requests, options.signal).catch((error: unknown) => {
-      writeFailed = true;
-      writeFailure = error;
-      cancelledByWrite = true;
-      stream.cancel();
-    });
-    try {
-      for await (const response of stream) yield response;
-      await writing;
-      if (writeFailed) throw writeFailure;
-    } catch (error) {
-      const responseFailedBeforeCancel = responseFailed;
-      const responseFailureBeforeCancel = responseFailure;
-      const writeFailedBeforeCancel = writeFailed;
-      const writeFailureBeforeCancel = writeFailure;
-      stream.cancel();
-      await writing;
-      if (responseFailedBeforeCancel) throw responseFailureBeforeCancel;
-      if (writeFailedBeforeCancel) throw writeFailureBeforeCancel;
-      throw error;
-    } finally {
-      stream.cancel();
-      await writing;
-      stream.removeListener("error", onStreamError);
-    }
+    yield* duplexResponses(stream, () => requests, () => stream, options.signal);
   }
 
   async authenticateBasic(username: string, password: string, options: FlightCallOptions = {}): Promise<HandshakeResponse> {
@@ -456,11 +478,11 @@ export class FlightClient {
       protocolVersion: 0n,
       payload: BasicAuth.encode({ username, password }),
     });
-    for await (const response of this.handshake((async function* () { yield request; })(), options)) {
-      if (response.payload.byteLength > 0) this.setBearerToken(response.payload);
-      return response;
-    }
-    throw new Error("Flight authentication completed without a handshake response.");
+    let response: HandshakeResponse | undefined;
+    for await (const value of this.handshake((async function* () { yield request; })(), options)) response ??= value;
+    if (response === undefined) throw new Error("Flight authentication completed without a handshake response.");
+    if (response.payload.byteLength > 0) this.setBearerToken(response.payload);
+    return response;
   }
 
   async cancelFlightInfo(info: FlightInfo, options: FlightCallOptions = {}): Promise<CancelFlightInfoResult> {
@@ -483,8 +505,10 @@ async function firstActionResult<T>(
   decode: (bytes: Uint8Array) => T,
   name: string,
 ): Promise<T> {
-  for await (const result of results) return decode(result.body);
-  throw new Error(`Flight did not return ${name}.`);
+  let result: Result | undefined;
+  for await (const value of results) result ??= value;
+  if (result === undefined) throw new Error(`Flight did not return ${name}.`);
+  return decode(result.body);
 }
 
 function grpcLocation(uri: string): { target: string; tls: boolean } {

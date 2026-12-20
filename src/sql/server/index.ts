@@ -17,6 +17,7 @@ import {
 } from "../../generated/Flight_pb.js";
 import * as sql from "../../generated/FlightSql_pb.js";
 import { decodeAny, encodeAny, anyTypeName } from "../../protocol/any.js";
+import { awaitWithSignal, closeIterator, iterateWithSignal, nextWithSignal } from "../../flight/async.js";
 import type { FlightProducer, FlightStream, FlightCallContext } from "../../server/index.js";
 
 type Codec<T> = {
@@ -109,8 +110,10 @@ function decodeCommand(descriptor: FlightDescriptor | undefined): FlightSqlComma
   } catch {
     return undefined;
   }
-  const name = anyTypeName(any.typeUrl).split(".").at(-1)!;
-  const decoder = commandDecoders[name];
+  const fullName = anyTypeName(any.typeUrl);
+  const name = fullName.split(".").at(-1)!;
+  if (fullName !== `arrow.flight.protocol.sql.${name}`) return undefined;
+  const decoder = Object.hasOwn(commandDecoders, name) ? commandDecoders[name] : undefined;
   if (decoder === undefined) return undefined;
   try {
     return decoder(any.value);
@@ -120,7 +123,7 @@ function decodeCommand(descriptor: FlightDescriptor | undefined): FlightSqlComma
 }
 
 function decodeAction(action: Action): FlightSqlAction | undefined {
-  const decoder = actionDecoders[action.type];
+  const decoder = Object.hasOwn(actionDecoders, action.type) ? actionDecoders[action.type] : undefined;
   if (decoder === undefined) return undefined;
   let any;
   try {
@@ -195,12 +198,20 @@ function putCommand(command: FlightSqlCommand | undefined): command is FlightSql
     command.type !== "CommandGetImportedKeys" && command.type !== "CommandGetCrossReference" && command.type !== "CommandStatementQuery";
 }
 
-async function* replay<T>(first: T, remaining: AsyncIterator<T>): AsyncGenerator<T, void, unknown> {
-  yield first;
-  for (;;) {
-    const next = await remaining.next();
-    if (next.done) return;
-    yield next.value;
+async function* replay<T>(
+  first: T,
+  remaining: AsyncIterator<T>,
+  release: () => Promise<void>,
+): AsyncGenerator<T, void, unknown> {
+  try {
+    yield first;
+    for (;;) {
+      const next = await remaining.next();
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    await release();
   }
 }
 
@@ -248,16 +259,46 @@ export class FlightSqlService implements FlightProducer {
 
   async doPut(context: FlightCallContext, messages: AsyncIterable<FlightData>) {
     const iterator = messages[Symbol.asyncIterator]();
-    const first = await iterator.next();
-    if (first.done) {
-      if (this.core.doPut !== undefined) return this.core.doPut(context, messages);
-      throw invalidArgument("DoPut requires a FlightData message with a command descriptor.");
+    let complete = false;
+    let released = false;
+    const release = async () => {
+      if (!complete && !released) {
+        released = true;
+        await closeIterator(iterator, context.signal, true);
+      }
+    };
+    const remaining: AsyncIterator<FlightData> = {
+      async next() {
+        const next = await nextWithSignal(iterator, context.signal);
+        if (next.done) complete = true;
+        return next;
+      },
+    };
+    try {
+      const first = await nextWithSignal(iterator, context.signal);
+      if (first.done) {
+        complete = true;
+        if (this.core.doPut !== undefined) return this.core.doPut(context, messages);
+        throw invalidArgument("DoPut requires a FlightData message with a command descriptor.");
+      }
+      const input = replay(first.value, remaining, release);
+      const command = decodeCommand(first.value.flightDescriptor);
+      let response: FlightStream<PutResult> | Promise<FlightStream<PutResult>>;
+      if (putCommand(command) && this.handlers.doPut !== undefined) response = this.handlers.doPut(context, command, input);
+      else if (this.core.doPut !== undefined) response = this.core.doPut(context, input);
+      else throw unimplemented("DoPut");
+      const stream = await awaitWithSignal(response, context.signal);
+      return (async function* () {
+        try {
+          yield* iterateWithSignal(stream, context.signal);
+        } finally {
+          await release();
+        }
+      })();
+    } catch (error) {
+      await release();
+      throw error;
     }
-    const input = replay(first.value, iterator);
-    const command = decodeCommand(first.value.flightDescriptor);
-    if (putCommand(command) && this.handlers.doPut !== undefined) return this.handlers.doPut(context, command, input);
-    if (this.core.doPut !== undefined) return this.core.doPut(context, input);
-    throw unimplemented("DoPut");
   }
 
   doExchange(context: FlightCallContext, messages: AsyncIterable<FlightData>) {
