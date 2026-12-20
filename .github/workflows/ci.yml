@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run lint
       - run: npm test
       - run: python -m pip install --upgrade pip pyarrow
       - run: npm run test:pyarrow-interop
