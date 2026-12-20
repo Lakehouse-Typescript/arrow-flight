@@ -3,7 +3,8 @@
 `FlightServer` turns a `FlightProducer` into a gRPC Flight service. Producer
 hooks may return a promise, a sync iterable, or an async iterable. Use
 `FlightCallContext` for request metadata, peer address, deadline, and
-cancellation.
+cancellation. Its `sendMetadata` function sends initial response headers before
+the handler returns or yields its first response.
 
 ## Implement Flight operations
 
@@ -17,19 +18,16 @@ import {
   FlightInfo,
   FlightServer,
   encodeFlightBatches,
+  flightSchemaToIpc,
   pathDescriptor,
   ticket,
 } from "arrow-flight";
 import { tableFromArrays } from "apache-arrow";
 
 const table = tableFromArrays({ id: new Int32Array([1, 2]) });
-const schemaFrames = [];
-for await (const frame of encodeFlightBatches([], { schema: table.schema })) {
-  schemaFrames.push(frame);
-}
 const info = FlightInfo.create({
   flightDescriptor: pathDescriptor("demo", "people"),
-  schema: schemaFrames[0].dataHeader,
+  schema: flightSchemaToIpc(table.schema),
   endpoint: [FlightEndpoint.create({ ticket: ticket("people") })],
   totalRecords: BigInt(table.numRows),
 });

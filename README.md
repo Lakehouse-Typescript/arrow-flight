@@ -4,6 +4,9 @@ Apache Arrow Flight RPC and Flight SQL for Node.js and TypeScript. The package
 provides protocol bindings, streaming gRPC clients and servers, Arrow IPC
 conversion, endpoint routing, and typed Flight SQL client and server APIs.
 
+[Quick start](#run-a-local-flight-server-and-client) · [Guides](#guides) · [Development](#development) · [License](LICENSE)
+
+
 ## Install
 
 ```sh
@@ -95,6 +98,18 @@ try {
 - [Tests and coverage](docs/testing.md): run the suite and inspect authored
   TypeScript runtime coverage.
 
+See [CHANGELOG.md](CHANGELOG.md) for version-by-version updates.
+
 The protocol definitions are from Apache Arrow commit
 `bd935f3b2444a95b9a5d9ad3e74f50040eb1355f`. See [LICENSE](LICENSE),
 [NOTICE](NOTICE), and [protocol provenance](proto/UPSTREAM.md).
+
+## Development
+
+Build and check the package from a local checkout.
+
+```sh
+npm install
+npm run build
+npm test
+```

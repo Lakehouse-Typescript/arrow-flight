@@ -26,10 +26,11 @@ const client = new FlightClient("flight.example:8815", {
 - `channelOptions` for `@grpc/grpc-js` channel configuration. The default
   send and receive limits are 64 MiB.
 - `metadata` for metadata sent with each call.
+- `endpointOptions` to configure credentials and metadata for remote locations.
 
 `setMetadata(key, value)` adds or replaces a default value. `setBearerToken`
-sets the `authorization: Bearer …` metadata value. Per-call metadata is merged
-with defaults:
+sets the `authorization: Bearer …` metadata value. Per-call metadata replaces
+defaults for matching keys and preserves defaults for other keys:
 
 ```ts
 import { Metadata } from "@grpc/grpc-js";
@@ -45,6 +46,8 @@ const info = await client.getFlightInfo(pathDescriptor("demo", "people"), {
 
 Every call accepts `FlightCallOptions`: `metadata`, gRPC `callOptions`, and an
 `AbortSignal`. Batch methods also accept a schema through `FlightBatchOptions`.
+Pass a `Metadata` object as `responseMetadata` to collect initial gRPC response
+headers for a call.
 Always call `close()` when a client is finished.
 
 ## Descriptors and tickets
@@ -61,8 +64,9 @@ stores a returned bearer token on the client.
 
 For Arrow data, `doGetBatches(ticket)` decodes a stream into record batches.
 `doPutBatches(descriptor, batches)` writes a schema and batches, then yields
-`PutResult` messages. `doExchangeBatches(batches)` streams batches in both
-directions. The raw `doPut()` and `doExchange()` methods expose the gRPC
+`PutResult` messages. `doExchangeBatches(batches, { descriptor })` streams
+batches in both directions. The descriptor identifies the exchange to servers
+that require it. The raw `doPut()` and `doExchange()` methods expose the gRPC
 duplex stream for applications that work directly with `FlightData`.
 
 `encodeFlightBatches` and `decodeFlightBatches` convert between Arrow batches
@@ -79,8 +83,28 @@ streams with `application/vnd.apache.arrow.stream` or
 `application/octet-stream` content types. If an endpoint has no location or
 contains a reuse location, the current connection is used.
 
-For gRPC endpoints, the client carries its configured metadata and channel
-options to the remote connection. TLS endpoints use the client TLS settings.
+Remote locations use their own connection settings. Configure trusted locations
+with `endpointOptions` to supply scoped metadata, TLS credentials, or channel
+options.
+
+```ts
+import { Metadata } from "@grpc/grpc-js";
+import { FlightClient } from "arrow-flight";
+
+const client = new FlightClient("flight.example:8815", {
+  endpointOptions(uri) {
+    const metadata = new Metadata();
+    if (new URL(uri).hostname === "data.example") {
+      metadata.set("authorization", "Bearer scoped-token");
+    }
+    return { metadata };
+  },
+});
+```
+
+HTTP locations receive the metadata returned by `endpointOptions`. HTTP
+redirects are rejected so the configured metadata stays with its destination.
+HTTP error messages include up to 4 KiB of response diagnostics when available.
 
 ## Errors and cancellation
 
@@ -88,4 +112,8 @@ Unary gRPC errors are exposed as `FlightError`, which preserves the gRPC
 `code`, `details`, `metadata`, and original error as `cause`. Stream methods
 surface transport errors while iterating. An abort signal cancels an active
 gRPC call and is checked while Arrow batches are encoded or decoded.
+Unary calls reject with the signal's abort reason. Stream helpers also stop
+waiting for stalled input sources when cancelled.
+Authentication and action helpers wait for the RPC to complete before returning
+its result.
 

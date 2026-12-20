@@ -80,6 +80,24 @@ Session helpers include `setSessionOptions`, `getSessionOptions`, and
 `closeSession`. Session option values may be strings, booleans, bigints,
 numbers, string arrays, or `undefined` to represent an unset value.
 
+Use `responseMetadata` to collect session headers and pass the server's
+session cookie as request metadata on subsequent calls. Each call can receive
+its own `Metadata` object.
+
+```ts
+import { Metadata } from "@grpc/grpc-js";
+
+const responseMetadata = new Metadata();
+await sql.setSessionOptions({ catalog: "main" }, { responseMetadata });
+const setCookie = responseMetadata.get("set-cookie")[0];
+if (typeof setCookie === "string") {
+  const metadata = new Metadata();
+  metadata.set("cookie", setCookie.split(";")[0]!);
+  const options = await sql.getSessionOptions({ metadata });
+  console.log(options.sessionOptions);
+}
+```
+
 ## Typed server handlers
 
 The service adapter decodes all Flight SQL command descriptors into the

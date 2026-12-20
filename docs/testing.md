@@ -17,6 +17,26 @@ Print the coverage report with:
 npm run test:coverage
 ```
 
+To verify Flight interoperability in both directions, install PyArrow for
+`python3` and run
+
+```sh
+npm run test:pyarrow-interop
+```
+
+The interoperability check covers schemas, downloads, uploads, exchanges, and
+dictionary replacements using both TypeScript and PyArrow servers and clients.
+
+To check the Flight SQL server with the Apache ADBC client, install `pyarrow`
+and `adbc-driver-flightsql` for `python3`, then run
+
+```sh
+npm run test:adbc-interop
+```
+
+This check covers queries, parameter binding, and updates through an independent
+Flight SQL driver.
+
 Coverage includes built JavaScript for hand-written modules under `dist/` and
 excludes generated protobuf bindings under `dist/generated/`. The coverage
 command applies its thresholds locally; it is separate from CI configuration.
