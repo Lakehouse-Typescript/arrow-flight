@@ -293,5 +293,23 @@ describe("FlightSqlClient query and metadata operations", () => {
     flight.mode = "wrongActionType";
     await assert.rejects(client.createPreparedStatement("select 1"), /Expected arrow.flight.protocol.sql.ActionCreatePreparedStatementResult/);
   });
+
+  it("reports a failure after a DoPut result", async () => {
+    const flight = createFakeFlight();
+    flight.doPut = () => ({
+      end() {},
+      async *[Symbol.asyncIterator]() {
+        yield PutResult.create({ appMetadata: sql.DoPutUpdateResult.encode({ recordCount: 1n }) });
+        throw new Error("late failure");
+      },
+    });
+    flight.doPutBatches = async function* () {
+      yield PutResult.create({ appMetadata: sql.DoPutUpdateResult.encode({ recordCount: 1n }) });
+      throw new Error("late failure");
+    };
+    const client = new FlightSqlClient(flight);
+    await assert.rejects(client.executeUpdate("update t"), /late failure/);
+    await assert.rejects(client.executeIngest(sql.CommandStatementIngest.create(), sampleBatches), /late failure/);
+  });
 });
 

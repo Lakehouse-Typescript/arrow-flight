@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, getEventListeners } from "node:events";
 import { describe, it } from "node:test";
 import { ChannelCredentials, ServerCredentials, status } from "@grpc/grpc-js";
 import {
@@ -20,6 +21,93 @@ import { FlightGrpcClient } from "../dist/flight/grpc-client.js";
 import { collect, asAsync } from "../support/helpers.mjs";
 
 describe("FlightServer hooks and lifecycle", () => {
+  it("serializes start and shutdown operations", { timeout: 3000 }, async () => {
+    const server = new FlightServer({});
+    const starting = server.start("127.0.0.1:0");
+    await assert.rejects(server.start("127.0.0.1:0"), /already started/);
+    const closing = server.close();
+    assert.equal(server.close(), closing);
+    assert.ok(await starting > 0);
+    await closing;
+    await server.close();
+    await assert.rejects(server.start("127.0.0.1:0"), /closed/);
+
+    const forced = new FlightServer({});
+    let bound;
+    forced.server.bindAsync = (_address, _credentials, callback) => { bound = callback; };
+    const pending = forced.start("127.0.0.1:0");
+    forced.forceShutdown();
+    bound(null, 1234);
+    await assert.rejects(pending, /closed/);
+    await forced.close();
+  });
+
+  it("releases stalled producers when a call is cancelled", { timeout: 3000 }, async () => {
+    for (const mode of ["promise", "iterator"]) {
+      let context;
+      let returned = false;
+      const server = new FlightServer({
+        doGet(value) {
+          context = value;
+          if (mode === "promise") return new Promise(() => {});
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                next: () => new Promise(() => {}),
+                return() { returned = true; return new Promise(() => {}); },
+              };
+            },
+          };
+        },
+      });
+      const call = new EventEmitter();
+      call.metadata = {};
+      call.request = ticket("rows");
+      call.getPeer = () => "peer";
+      call.getDeadline = () => Infinity;
+      call.write = () => true;
+      call.end = () => {};
+      server.implementation().doGet(call);
+      await new Promise((resolve) => setImmediate(resolve));
+      call.emit("cancelled");
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(context.signal.aborted, true);
+      assert.equal(getEventListeners(context.signal, "abort").length, 0);
+      if (mode === "iterator") assert.equal(returned, true);
+      server.forceShutdown();
+    }
+  });
+
+  it("unblocks server writes when a stream closes, errors, or is cancelled", { timeout: 3000 }, async () => {
+    for (const event of ["close", "error", "cancelled"]) {
+      let cleaned;
+      const cleanup = new Promise((resolve) => { cleaned = resolve; });
+      const server = new FlightServer({
+        async *doGet() {
+          try { yield FlightData.create({}); }
+          finally { cleaned(); }
+        },
+      });
+      const call = new EventEmitter();
+      call.metadata = {};
+      call.request = ticket("rows");
+      call.getPeer = () => "peer";
+      call.getDeadline = () => Infinity;
+      call.write = () => false;
+      call.end = () => {};
+      const errors = [];
+      call.on("error", (error) => errors.push(error));
+      server.implementation().doGet(call);
+      await new Promise((resolve) => setImmediate(resolve));
+      call.emit(event, new Error(`stream ${event}`));
+      await cleanup;
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(call.listenerCount("drain"), 0);
+      assert.equal(errors.length, event === "cancelled" ? 0 : event === "error" ? 2 : 1);
+      server.forceShutdown();
+    }
+  });
+
   it("maps every missing RPC hook to UNIMPLEMENTED", async () => {
     const server = new FlightServer({});
     const implementation = server.implementation();

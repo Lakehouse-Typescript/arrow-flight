@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -105,6 +106,71 @@ after(async () => {
 });
 
 describe("FlightClient over gRPC", () => {
+  it("replaces default metadata for keys supplied by a call", async () => {
+    let received;
+    const metadataServer = new FlightServer({
+      getFlightInfo(context) {
+        received = context.metadata;
+        return info;
+      },
+    });
+    const metadataPort = await metadataServer.start("127.0.0.1:0");
+    const defaults = new Metadata();
+    defaults.set("authorization", "Bearer default");
+    defaults.set("x-stable", "default");
+    defaults.set("x-data-bin", Buffer.from([1]));
+    const overrides = new Metadata();
+    overrides.set("authorization", "Bearer call");
+    overrides.add("x-data-bin", Buffer.from([2]));
+    overrides.add("x-data-bin", Buffer.from([3]));
+    const metadataClient = new FlightClient(`127.0.0.1:${metadataPort}`, { metadata: defaults });
+    try {
+      await metadataClient.getFlightInfo(pathDescriptor("override"), { metadata: overrides });
+      assert.deepEqual(received.get("authorization"), ["Bearer call"]);
+      assert.deepEqual(received.get("x-stable"), ["default"]);
+      assert.deepEqual(received.get("x-data-bin"), [Buffer.from([2]), Buffer.from([3])]);
+      await metadataClient.getFlightInfo(pathDescriptor("defaults"));
+      assert.deepEqual(received.get("authorization"), ["Bearer default"]);
+      assert.deepEqual(received.get("x-data-bin"), [Buffer.from([1])]);
+    } finally {
+      metadataClient.close();
+      await metadataServer.close();
+    }
+  });
+
+  it("waits for final authentication and action status", { timeout: 3000 }, async () => {
+    let authorization;
+    const failure = () => Object.assign(new Error("late failure"), { code: status.INTERNAL });
+    const failingServer = new FlightServer({
+      async *handshake(_context, requests) {
+        for await (const _request of requests) void _request;
+        yield HandshakeResponse.create({ payload: Buffer.from("unconfirmed") });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        throw failure();
+      },
+      async *doAction() {
+        yield Result.create({ body: CancelFlightInfoResult.encode({}) });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        throw failure();
+      },
+      getFlightInfo(context) {
+        authorization = context.metadata.get("authorization");
+        return info;
+      },
+    });
+    const failingPort = await failingServer.start("127.0.0.1:0");
+    const failingClient = new FlightClient(`127.0.0.1:${failingPort}`);
+    try {
+      await assert.rejects(failingClient.authenticateBasic("user", "secret"), (error) => error.code === status.INTERNAL);
+      await failingClient.getFlightInfo(pathDescriptor("after-auth"));
+      assert.deepEqual(authorization, []);
+      await assert.rejects(failingClient.cancelFlightInfo(info), (error) => error.code === status.INTERNAL);
+    } finally {
+      failingClient.close();
+      await failingServer.close();
+    }
+  });
+
   it("calls unary and server-streaming RPCs with merged metadata", async () => {
     const defaults = new Metadata();
     defaults.set("x-client", "default");
@@ -213,6 +279,125 @@ describe("FlightClient over gRPC", () => {
     await assert.rejects(collect(client.handshake(failedRequests)));
   });
 
+  it("cancels unary calls and preserves the abort reason", { timeout: 3000 }, async () => {
+    let started;
+    let cancelled;
+    const entered = new Promise((resolve) => { started = resolve; });
+    const stopped = new Promise((resolve) => { cancelled = resolve; });
+    const slow = new FlightServer({
+      async getFlightInfo(context) {
+        started();
+        await new Promise((resolve) => context.signal.addEventListener("abort", resolve, { once: true }));
+        cancelled();
+        return FlightInfo.create({});
+      },
+    });
+    const slowPort = await slow.start("127.0.0.1:0");
+    const slowClient = new FlightClient(`127.0.0.1:${slowPort}`);
+    try {
+      const controller = new AbortController();
+      const pending = slowClient.getFlightInfo(pathDescriptor("slow"), { signal: controller.signal });
+      await entered;
+      const reason = new Error("stop unary call");
+      controller.abort(reason);
+      await assert.rejects(pending, (error) => error === reason);
+      await stopped;
+      await assert.rejects(slowClient.getSchema(pathDescriptor("slow"), { signal: controller.signal }), (error) => error === reason);
+      await assert.rejects(slowClient.pollFlightInfo(pathDescriptor("slow"), { signal: controller.signal }), (error) => error === reason);
+    } finally {
+      slowClient.close();
+      slow.forceShutdown();
+    }
+  });
+
+  it("stops a stalled upload when its caller aborts", { timeout: 3000 }, async () => {
+    let started;
+    let returned = false;
+    const entered = new Promise((resolve) => { started = resolve; });
+    const source = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() { started(); return new Promise(() => {}); },
+          return() { returned = true; return new Promise(() => {}); },
+        };
+      },
+    };
+    const controller = new AbortController();
+    const pending = collect(client.doPutBatches(pathDescriptor("upload"), source, {
+      schema: sampleBatches[0].schema,
+      signal: controller.signal,
+    }));
+    await entered;
+    const reason = new Error("stop upload");
+    controller.abort(reason);
+    await assert.rejects(pending, (error) => error === reason);
+    assert.equal(returned, true);
+  });
+
+  it("propagates stream failures while waiting for upload backpressure", { timeout: 3000 }, async () => {
+    for (const event of ["error", "close", "abort"]) {
+      const controller = new AbortController();
+      const failure = new Error(`stream ${event}`);
+      let finish;
+      const closed = new Promise((resolve) => { finish = resolve; });
+      const stream = new EventEmitter();
+      stream.write = () => {
+        setImmediate(() => {
+          if (event === "abort") controller.abort(failure);
+          else stream.emit(event, failure);
+        });
+        return false;
+      };
+      stream.cancel = () => { stream.destroyed = true; finish(); };
+      stream[Symbol.asyncIterator] = () => ({
+        async next() { await closed; return { done: true }; },
+        async return() { return { done: true }; },
+      });
+      const fake = new FlightClient("127.0.0.1:1");
+      fake.doPut = () => stream;
+      try {
+        await assert.rejects(
+          collect(fake.doPutBatches(pathDescriptor("upload"), sampleBatches, { signal: controller.signal })),
+          (error) => event === "close" ? /closed before draining/.test(error.message) : error === failure,
+        );
+        assert.equal(stream.listenerCount("drain"), 0);
+      } finally {
+        fake.close();
+      }
+    }
+  });
+
+  it("stops the request source when the server closes an exchange early", { timeout: 3000 }, async () => {
+    let returned = false;
+    let started;
+    const entered = new Promise((resolve) => { started = resolve; });
+    const early = new FlightServer({
+      async *doExchange(_context, messages) {
+        for await (const _message of messages) {
+          await entered;
+          return;
+        }
+      },
+    });
+    const earlyPort = await early.start("127.0.0.1:0");
+    const earlyClient = new FlightClient(`127.0.0.1:${earlyPort}`);
+    const source = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () => { started(); return new Promise(() => {}); },
+          return() { returned = true; return new Promise(() => {}); },
+        };
+      },
+    };
+    try {
+      await assert.rejects(collect(earlyClient.doExchangeBatches(source, { schema: sampleBatches[0].schema })), /closed before the request completed/);
+      assert.equal(returned, true);
+    } finally {
+      earlyClient.close();
+      early.forceShutdown();
+    }
+  });
+
   it("rejects repeated starts and reports unimplemented operations", async () => {
     await assert.rejects(server.start("127.0.0.1:0"), /already started/);
     const unavailable = new FlightServer({});
@@ -243,6 +428,66 @@ describe("FlightClient over gRPC", () => {
 });
 
 describe("Flight endpoint routing", () => {
+  it("stops endpoint selection after an abort", async () => {
+    let attempts = 0;
+    const controller = new AbortController();
+    const failure = new Error("stop routing");
+    const scoped = new FlightClient(`127.0.0.1:${port}`, {
+      endpointOptions() {
+        attempts++;
+        controller.abort(failure);
+        throw new Error("location failed");
+      },
+    });
+    try {
+      const endpoint = FlightEndpoint.create({
+        ticket: ticket("rows"),
+        location: [{ uri: "grpc://first:1" }, { uri: "grpc://second:2" }],
+      });
+      await assert.rejects(collect(scoped.doGetEndpointBatches(endpoint, { signal: controller.signal })), (error) => error === failure);
+      assert.equal(attempts, 1);
+    } finally {
+      scoped.close();
+    }
+  });
+
+  it("aborts while waiting for endpoint configuration", { timeout: 2000 }, async () => {
+    const controller = new AbortController();
+    const scoped = new FlightClient(`127.0.0.1:${port}`, {
+      endpointOptions() {
+        setImmediate(() => controller.abort(new Error("stop configuration")));
+        return new Promise(() => {});
+      },
+    });
+    try {
+      const endpoint = FlightEndpoint.create({ location: [{ uri: "grpc://first:1" }] });
+      await assert.rejects(collect(scoped.doGetEndpointBatches(endpoint, { signal: controller.signal })), /stop configuration/);
+    } finally {
+      scoped.close();
+    }
+  });
+
+  it("sends credentials to remote gRPC endpoints only when explicitly configured", async () => {
+    const endpoint = FlightEndpoint.create({
+      ticket: ticket("rows"),
+      location: [{ uri: `grpc://127.0.0.1:${port}` }],
+    });
+    const metadata = new Metadata();
+    metadata.set("authorization", "Bearer scoped");
+    const scoped = new FlightClient(`127.0.0.1:${port}`, {
+      endpointOptions: () => ({ metadata }),
+    });
+    try {
+      client.setBearerToken("primary");
+      await collect(client.doGetEndpointBatches(endpoint, { metadata }));
+      assert.deepEqual(observed.doGet.context.metadata.get("authorization"), []);
+      await collect(scoped.doGetEndpointBatches(endpoint));
+      assert.deepEqual(observed.doGet.context.metadata.get("authorization"), ["Bearer scoped"]);
+    } finally {
+      scoped.close();
+    }
+  });
+
   it("reuses the current connection and opens gRPC locations", async () => {
     const reused = FlightEndpoint.create({
       ticket: ticket("rows"),
@@ -298,14 +543,23 @@ describe("Flight endpoint routing", () => {
     await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
     const address = http.address();
     const endpoint = () => FlightEndpoint.create({ ticket: ticket("ignored"), location: [{ uri: `http://127.0.0.1:${address.port}/arrow` }] });
+    const forwarded = new Metadata();
+    forwarded.set("authorization", "Bearer http-token");
+    forwarded.set("x-flight-bin-bin", Buffer.from([1, 2]));
+    const forwardingClient = new FlightClient(`127.0.0.1:${port}`, {
+      endpointOptions: () => ({ metadata: forwarded }),
+    });
     try {
       client.setBearerToken("http-token");
       client.setMetadata("x-flight-bin-bin", Buffer.from([1, 2]));
       const batches = await collect(client.doGetEndpointBatches(endpoint()));
       assert.deepEqual(batches.map((batch) => batch.numRows), sampleBatches.map((batch) => batch.numRows));
-      assert.equal(requests[0].authorization, "Bearer http-token");
+      assert.equal(requests[0].authorization, undefined);
+      assert.equal(requests[0]["x-flight-bin-bin"], undefined);
       assert.equal(requests[0].accept.includes("application/vnd.apache.arrow.stream"), true);
-      assert.equal(requests[0]["x-flight-bin-bin"], "AQI=");
+      await collect(forwardingClient.doGetEndpointBatches(endpoint()));
+      assert.equal(requests[1].authorization, "Bearer http-token");
+      assert.equal(requests[1]["x-flight-bin-bin"], "AQI=");
       mode = "noContentType";
       assert.equal((await collect(client.doGetEndpointBatches(endpoint()))).length, sampleBatches.length);
       mode = "error";
@@ -315,7 +569,55 @@ describe("Flight endpoint routing", () => {
       mode = "empty";
       await assert.rejects(collect(client.doGetEndpointBatches(endpoint())), /empty response body/);
     } finally {
+      forwardingClient.close();
       await new Promise((resolve, reject) => http.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it("releases open HTTP error and unsupported response bodies", { timeout: 5000 }, async () => {
+    const closed = {};
+    const closeEvents = Object.fromEntries(["/error", "/content"].map((path) => [path, new Promise((resolve) => {
+      closed[path] = resolve;
+    })]));
+    const http = createHttpServer((request, response) => {
+      if (request.url === "/large") {
+        response.writeHead(503);
+        response.end("x".repeat(10_000));
+        return;
+      }
+      if (request.url === "/broken") {
+        response.writeHead(502, { "content-length": "10000" });
+        response.write("partial diagnostic");
+        setTimeout(() => response.destroy(), 50);
+        return;
+      }
+      response.once("close", closed[request.url]);
+      response.writeHead(request.url === "/error" ? 502 : 200, { "content-type": "text/html" });
+      response.write("upstream unavailable");
+    });
+    await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const endpoint = (path) => FlightEndpoint.create({
+      location: [{ uri: `http://127.0.0.1:${http.address().port}${path}` }],
+    });
+    const waitForClose = (path) => Promise.race([
+      closeEvents[path],
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Response stayed open.")), 2000).unref()),
+    ]);
+    try {
+      await assert.rejects(collect(client.doGetEndpointBatches(endpoint("/error"), { signal: AbortSignal.timeout(2000) })), /502.*upstream unavailable/);
+      await waitForClose("/error");
+      await assert.rejects(collect(client.doGetEndpointBatches(endpoint("/content"))), /unsupported content type text\/html/);
+      await waitForClose("/content");
+      await assert.rejects(collect(client.doGetEndpointBatches(endpoint("/large"))), (error) => {
+        assert.match(error.message, /503/);
+        assert.equal(error.message.endsWith("x".repeat(4096)), true);
+        assert.equal(error.message.includes("x".repeat(4097)), false);
+        return true;
+      });
+      await assert.rejects(collect(client.doGetEndpointBatches(endpoint("/broken"))), /502.*partial diagnostic/);
+    } finally {
+      http.closeAllConnections();
+      await new Promise((resolve) => http.close(resolve));
     }
   });
 
@@ -353,9 +655,11 @@ describe("Flight endpoint routing", () => {
       ticket: ticket("rows"),
       location: [{ uri: `grpc+tls://localhost:${tlsPort}` }],
     });
-    const tlsClient = new FlightClient("127.0.0.1:1", { tls: { rootCerts: cert, privateKey: key, certChain: cert } });
+    const tlsClient = new FlightClient("127.0.0.1:1", {
+      endpointOptions: () => ({ tls: { rootCerts: cert, privateKey: key, certChain: cert } }),
+    });
     const credentialClient = new FlightClient("127.0.0.1:1", {
-      credentials: ChannelCredentials.createSsl(cert, key, cert),
+      endpointOptions: () => ({ credentials: ChannelCredentials.createSsl(cert, key, cert) }),
     });
     try {
       assert.equal((await collect(tlsClient.doGetEndpointBatches(tlsEndpoint))).length, sampleBatches.length);

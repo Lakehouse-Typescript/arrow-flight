@@ -4,6 +4,8 @@ import { status } from "@grpc/grpc-js";
 import {
   Action,
   ActionType,
+  CloseSessionResult,
+  CloseSessionResult_Status,
   FlightData,
   FlightDescriptor,
   FlightDescriptor_DescriptorType,
@@ -111,6 +113,8 @@ describe("FlightSqlService command routing", () => {
     const descriptors = [
       FlightDescriptor.create({ type: FlightDescriptor_DescriptorType.PATH, path: ["path"] }),
       commandDescriptor("CommandThatIsUnknown", bytes()),
+      commandDescriptor("CommandStatementQuery", bytes(), "other.namespace.CommandStatementQuery"),
+      commandDescriptor("toString", bytes()),
       FlightDescriptor.create({ type: FlightDescriptor_DescriptorType.CMD, cmd: bytes(0x0e) }),
       FlightDescriptor.create({ type: FlightDescriptor_DescriptorType.CMD }),
     ];
@@ -118,7 +122,7 @@ describe("FlightSqlService command routing", () => {
       await service.getFlightInfo({}, descriptor);
       await service.getSchema({}, descriptor);
     }
-    assert.deepEqual(fallback, { info: 4, schema: 4 });
+    assert.deepEqual(fallback, { info: 6, schema: 6 });
 
     const invalidPayload = commandDescriptor("CommandStatementQuery", bytes(0xff));
     await assert.rejects(service.getFlightInfo({}, invalidPayload), (error) => error.code === status.INVALID_ARGUMENT && /Invalid Flight SQL command/.test(error.message));
@@ -183,6 +187,79 @@ describe("FlightSqlService command routing", () => {
     }
   });
 
+  it("releases upload inputs when handlers stop or fail", async () => {
+    const first = data(commandDescriptor("CommandStatementUpdate"));
+    const context = { signal: new AbortController().signal };
+    for (const mode of ["break", "ignore", "fail", "complete"]) {
+      let returned = 0;
+      let sent = false;
+      const source = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              if (sent) return { done: true };
+              sent = true;
+              return { done: false, value: first };
+            },
+            async return() { returned++; return { done: true }; },
+          };
+        },
+      };
+      const failure = new Error("handler failed");
+      const service = new FlightSqlService({
+        async doPut(_context, _command, messages) {
+          if (mode === "fail") throw failure;
+          if (mode !== "ignore") {
+            for await (const _message of messages) {
+              if (mode === "break") break;
+            }
+          }
+          return [PutResult.create({})];
+        },
+      });
+      if (mode === "fail") await assert.rejects(service.doPut(context, source), (error) => error === failure);
+      else await collect(await service.doPut(context, source));
+      assert.equal(returned, mode === "complete" ? 0 : 1);
+    }
+  });
+
+  it("cancels stalled upload inputs", { timeout: 2000 }, async () => {
+    for (const stallFirst of [true, false]) {
+      const controller = new AbortController();
+      let started;
+      const entered = new Promise((resolve) => { started = resolve; });
+      let returned = false;
+      let sent = false;
+      const source = {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              if (!stallFirst && !sent) {
+                sent = true;
+                return Promise.resolve({ done: false, value: data(commandDescriptor("CommandStatementUpdate")) });
+              }
+              started();
+              return new Promise(() => {});
+            },
+            return() { returned = true; return new Promise(() => {}); },
+          };
+        },
+      };
+      const service = new FlightSqlService({
+        async doPut(_context, _command, messages) {
+          for await (const _message of messages) void _message;
+          return [PutResult.create({})];
+        },
+      });
+      const pending = service.doPut({ signal: controller.signal }, source);
+      await entered;
+      const reason = new Error("stop upload");
+      controller.abort(reason);
+      await assert.rejects(pending, (error) => error === reason);
+      assert.equal(returned, true);
+    }
+  });
+
   it("uses the core DoPut hook for non-put commands and empty input", async () => {
     const fallback = [];
     const core = {
@@ -211,6 +288,36 @@ describe("FlightSqlService command routing", () => {
 });
 
 describe("FlightSqlService action routing", () => {
+  it("handles CloseSession through the core service or returns NOT_CLOSEABLE", async () => {
+    const close = Action.create({ type: "CloseSession" });
+    const fallback = async (service) => {
+      const [result] = await collect(service.doAction({}, close));
+      assert.equal(CloseSessionResult.decode(result.body).status, CloseSessionResult_Status.NOT_CLOSEABLE);
+    };
+    await fallback(new FlightSqlService({}));
+    await fallback(new FlightSqlService({}, { doAction() { return []; } }));
+    await fallback(new FlightSqlService({}, {
+      doAction() { throw Object.assign(new Error("unsupported"), { code: status.UNIMPLEMENTED }); },
+    }));
+    const success = Result.create({ body: CloseSessionResult.encode({ status: CloseSessionResult_Status.CLOSED }) });
+    const service = new FlightSqlService({}, { doAction() { return [success]; } });
+    assert.deepEqual(await collect(service.doAction({}, close)), [success]);
+    const failure = new Error("session failed");
+    const failing = new FlightSqlService({}, { doAction() { throw failure; } });
+    await assert.rejects(collect(failing.doAction({}, close)), (error) => error === failure);
+    const partial = new FlightSqlService({}, {
+      async *doAction() {
+        yield success;
+        throw Object.assign(new Error("late failure"), { code: status.UNIMPLEMENTED });
+      },
+    });
+    await assert.rejects(collect(partial.doAction({}, close)), /late failure/);
+    assert.throws(
+      () => service.doAction({}, Action.create({ type: "CloseSession", body: bytes(0x0e) })),
+      (error) => error.code === status.INVALID_ARGUMENT,
+    );
+  });
+
   it("decodes each typed Flight SQL action", async () => {
     const seen = [];
     const service = new FlightSqlService({
