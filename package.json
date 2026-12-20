@@ -26,6 +26,10 @@
     "node": ">=22.15"
   },
   "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -61,6 +65,8 @@
     "NOTICE"
   ],
   "scripts": {
+    "lint": "npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
     "generate:protocol": "node scripts/generate-protocol.mjs",
     "build": "npm run generate:protocol && tsc -p tsconfig.json",
     "test": "npm run build && node --test \"test/*.test.mjs\"",
@@ -77,6 +83,7 @@
     "apache-arrow": ">=21.2.0"
   },
   "devDependencies": {
+    "@babel/parser": ">=7.29.21",
     "@types/node": ">=22.20.5",
     "apache-arrow": ">=21.2.0",
     "typescript": ">=5.9.3"
