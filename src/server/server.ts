@@ -24,7 +24,7 @@ import {
   SchemaResult,
   Ticket,
 } from "../generated/Flight_pb.js";
-import { flightServiceDefinition } from "../flight/codec.js";
+import { createFlightServiceDefinition, DEFAULT_MAX_GRPC_MESSAGE_LENGTH } from "../flight/codec.js";
 import { awaitWithSignal, iterateWithSignal } from "../flight/async.js";
 import type { FlightCallContext, FlightProducer, FlightStream } from "./producer.js";
 
@@ -40,8 +40,6 @@ export interface FlightServerOptions {
   readonly tls?: FlightServerTlsOptions;
   readonly serverOptions?: ServerOptions;
 }
-
-const DEFAULT_MAX_GRPC_MESSAGE_LENGTH = 64 * 1024 * 1024;
 
 function serverCredentials(options: FlightServerOptions): ServerCredentialsType {
   if (options.credentials !== undefined) return options.credentials;
@@ -174,7 +172,8 @@ export class FlightServer {
       "grpc.max_send_message_length": DEFAULT_MAX_GRPC_MESSAGE_LENGTH,
       ...options.serverOptions,
     });
-    this.server.addService(flightServiceDefinition, this.implementation() as UntypedServiceImplementation);
+    const receiveLength = options.serverOptions?.["grpc.max_receive_message_length"] ?? DEFAULT_MAX_GRPC_MESSAGE_LENGTH;
+    this.server.addService(createFlightServiceDefinition(receiveLength), this.implementation() as UntypedServiceImplementation);
   }
 
   private implementation(): Record<string, (...args: never[]) => void> {

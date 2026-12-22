@@ -33,6 +33,7 @@ import {
 import { FlightError } from "../errors.js";
 import { decodeFlightBatches, decodeIpcBatches, encodeFlightBatches } from "./ipc.js";
 import { FlightGrpcClient } from "./grpc-client.js";
+import { DEFAULT_MAX_GRPC_MESSAGE_LENGTH } from "./codec.js";
 import { awaitWithSignal, iterateWithSignal } from "./async.js";
 
 export interface FlightTlsOptions {
@@ -64,7 +65,6 @@ export interface FlightBatchOptions extends FlightCallOptions {
   readonly descriptor?: FlightDescriptor;
 }
 
-const DEFAULT_MAX_GRPC_MESSAGE_LENGTH = 64 * 1024 * 1024;
 const HTTP_ERROR_BODY_LIMIT = 4096;
 const HTTP_ERROR_BODY_TIMEOUT_MS = 250;
 
@@ -410,18 +410,20 @@ export class FlightClient {
 
     const reader = response.body.getReader();
     const chunks = async function* (): AsyncGenerator<Uint8Array, void, unknown> {
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) return;
-          yield value;
-        }
-      } finally {
-        if (options.signal?.aborted !== true) await reader.cancel().catch(() => undefined);
-        reader.releaseLock();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        yield value;
       }
     };
-    yield* decodeIpcBatches(chunks(), options.signal);
+    try {
+      yield* decodeIpcBatches(chunks(), options.signal);
+      // The IPC end marker can arrive before the HTTP response finishes.
+      while (!(await reader.read()).done) options.signal?.throwIfAborted();
+    } finally {
+      if (options.signal?.aborted !== true) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
   }
 
   doPut(options: FlightCallOptions = {}): ClientDuplexStream<FlightData, PutResult> {
@@ -478,8 +480,23 @@ export class FlightClient {
       protocolVersion: 0n,
       payload: BasicAuth.encode({ username, password }),
     });
+    const metadata = this.metadata(options);
+    metadata.set("authorization", `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`);
+    const stream = this.grpc.handshake(metadata, options.callOptions);
+    let initial: Metadata | undefined;
+    let trailing: Metadata | undefined;
+    stream.once("metadata", (value: Metadata) => { initial = value; });
+    stream.once("status", (value: { metadata: Metadata }) => { trailing = value.metadata; });
     let response: HandshakeResponse | undefined;
-    for await (const value of this.handshake((async function* () { yield request; })(), options)) response ??= value;
+    for await (const value of duplexResponses(this.stream(stream, options),
+      () => (async function* () { yield request; })(), (signal) => iterateWithSignal(stream, signal), options.signal)) {
+      response ??= value;
+    }
+    const authorization = trailing?.get("authorization")[0] ?? initial?.get("authorization")[0];
+    if (typeof authorization === "string" && /^Bearer\s+\S+/i.test(authorization)) {
+      this.setMetadata("authorization", authorization);
+      return HandshakeResponse.create({ protocolVersion: 0n, payload: Buffer.from(authorization.replace(/^Bearer\s+/i, "")) });
+    }
     if (response === undefined) throw new Error("Flight authentication completed without a handshake response.");
     if (response.payload.byteLength > 0) this.setBearerToken(response.payload);
     return response;

@@ -24,7 +24,7 @@ import {
   SchemaResult,
   Ticket,
 } from "../generated/Flight_pb.js";
-import { flightServiceDefinition } from "./codec.js";
+import { DEFAULT_MAX_GRPC_MESSAGE_LENGTH, flightDecoder, flightServiceDefinition } from "./codec.js";
 
 const method = {
   handshake: "/arrow.flight.protocol.FlightService/Handshake",
@@ -44,15 +44,22 @@ function emptyMetadata(): Metadata {
 }
 
 export class FlightGrpcClient extends Client {
+  private readonly maxReceiveLength: number;
+
   constructor(address: string, credentials: ChannelCredentials, options?: ClientOptions) {
     super(address, credentials, options);
+    this.maxReceiveLength = options?.["grpc.max_receive_message_length"] ?? DEFAULT_MAX_GRPC_MESSAGE_LENGTH;
+  }
+
+  private decoder<T>(name: string): (bytes: Uint8Array) => T {
+    return flightDecoder<T>(name, this.maxReceiveLength);
   }
 
   handshake(metadata = emptyMetadata(), options?: CallOptions): ClientDuplexStream<HandshakeRequest, HandshakeResponse> {
     return this.makeBidiStreamRequest(
       method.handshake,
       (value) => Buffer.from(HandshakeRequest.encode(value)),
-      HandshakeResponse.decode,
+      this.decoder<HandshakeResponse>("HandshakeResponse"),
       metadata,
       options,
     );
@@ -62,7 +69,7 @@ export class FlightGrpcClient extends Client {
     return this.makeServerStreamRequest(
       method.listFlights,
       (value) => Buffer.from(Criteria.encode(value)),
-      FlightInfo.decode,
+      this.decoder<FlightInfo>("FlightInfo"),
       criteria,
       metadata,
       options,
@@ -78,7 +85,7 @@ export class FlightGrpcClient extends Client {
     return this.makeUnaryRequest(
       method.getFlightInfo,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
-      FlightInfo.decode,
+      this.decoder<FlightInfo>("FlightInfo"),
       descriptor,
       metadata,
       options ?? {},
@@ -95,7 +102,7 @@ export class FlightGrpcClient extends Client {
     return this.makeUnaryRequest(
       method.pollFlightInfo,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
-      PollInfo.decode,
+      this.decoder<PollInfo>("PollInfo"),
       descriptor,
       metadata,
       options ?? {},
@@ -112,7 +119,7 @@ export class FlightGrpcClient extends Client {
     return this.makeUnaryRequest(
       method.getSchema,
       (value) => Buffer.from(FlightDescriptor.encode(value)),
-      SchemaResult.decode,
+      this.decoder<SchemaResult>("SchemaResult"),
       descriptor,
       metadata,
       options ?? {},
@@ -124,7 +131,7 @@ export class FlightGrpcClient extends Client {
     return this.makeServerStreamRequest(
       method.doGet,
       (value) => Buffer.from(Ticket.encode(value)),
-      FlightData.decode,
+      this.decoder<FlightData>("FlightData"),
       ticket,
       metadata,
       options,
@@ -135,7 +142,7 @@ export class FlightGrpcClient extends Client {
     return this.makeBidiStreamRequest(
       method.doPut,
       (value) => Buffer.from(FlightData.encode(value)),
-      PutResult.decode,
+      this.decoder<PutResult>("PutResult"),
       metadata,
       options,
     );
@@ -145,7 +152,7 @@ export class FlightGrpcClient extends Client {
     return this.makeBidiStreamRequest(
       method.doExchange,
       (value) => Buffer.from(FlightData.encode(value)),
-      FlightData.decode,
+      this.decoder<FlightData>("FlightData"),
       metadata,
       options,
     );
@@ -155,7 +162,7 @@ export class FlightGrpcClient extends Client {
     return this.makeServerStreamRequest(
       method.doAction,
       (value) => Buffer.from(Action.encode(value)),
-      Result.decode,
+      this.decoder<Result>("Result"),
       action,
       metadata,
       options,
@@ -166,7 +173,7 @@ export class FlightGrpcClient extends Client {
     return this.makeServerStreamRequest(
       method.listActions,
       (value) => Buffer.from(Empty.encode(value)),
-      ActionType.decode,
+      this.decoder<ActionType>("ActionType"),
       request,
       metadata,
       options,

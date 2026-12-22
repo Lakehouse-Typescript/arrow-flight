@@ -36,6 +36,12 @@ const producer = {
     const received = [];
     for await (const request of requests) received.push(request);
     observed.handshake = { context, received };
+    if (context.metadata.get("authorization")[0] === `Basic ${Buffer.from("header-user:secret").toString("base64")}`) {
+      const metadata = new Metadata();
+      metadata.set("authorization", "Bearer header-token");
+      context.sendMetadata(metadata);
+      return;
+    }
     try {
       if (BasicAuth.decode(received[0].payload).username === "no-response") return;
     } catch {
@@ -231,6 +237,18 @@ describe("FlightClient over gRPC", () => {
       await assert.rejects(emptyActionClient.cancelFlightInfo(info), /did not return CancelFlightInfoResult/);
     } finally {
       emptyActionClient.close();
+    }
+  });
+
+  it("uses Basic and Bearer authorization headers for authentication", async () => {
+    const headerClient = new FlightClient(`127.0.0.1:${port}`);
+    try {
+      const response = await headerClient.authenticateBasic("header-user", "secret");
+      assert.equal(response.payload.toString(), "header-token");
+      await headerClient.getFlightInfo(pathDescriptor("after-header-auth"));
+      assert.equal(observed.getFlightInfo.context.metadata.get("authorization")[0], "Bearer header-token");
+    } finally {
+      headerClient.close();
     }
   });
 
