@@ -6,6 +6,9 @@ import { RecordBatchStreamWriter } from "apache-arrow/ipc/writer";
 import { _InternalEmptyPlaceholderRecordBatch } from "apache-arrow/recordbatch";
 import { FlightData, type FlightDescriptor } from "../generated/Flight_pb.js";
 import { closeIterator, iterateWithSignal, nextWithSignal } from "./async.js";
+import { validateFlightMessage, validateIpcStream, type ArrowIpcReadLimits } from "./ipc-validation.js";
+
+export type { ArrowIpcReadLimits } from "./ipc-validation.js";
 
 class IpcChunkQueue extends AsyncByteQueue {
   takeChunks(): Uint8Array[] {
@@ -259,18 +262,25 @@ async function* decodeRecordBatches(
 export async function* decodeIpcBatches(
   chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   signal?: AbortSignal,
+  limits?: ArrowIpcReadLimits,
 ): AsyncGenerator<RecordBatch, void, unknown> {
-  yield* decodeRecordBatches(chunks, signal);
+  yield* decodeRecordBatches(validateIpcStream(iterateWithSignal(chunks, signal), limits), signal);
 }
 
 export async function* decodeFlightBatches(
   messages: AsyncIterable<FlightData> | Iterable<FlightData>,
   signal?: AbortSignal,
+  limits?: ArrowIpcReadLimits,
 ): AsyncGenerator<RecordBatch, void, unknown> {
   const bytes = async function* (): AsyncGenerator<Uint8Array> {
     for await (const message of iterateWithSignal(messages, signal)) {
       const headerLength = message.dataHeader.byteLength;
+      const bodyLength = message.dataBody.byteLength;
+      if (headerLength === 0 && bodyLength !== 0) {
+        throw new Error("Arrow Flight data body requires a message header.");
+      }
       if (headerLength > 0) {
+        validateFlightMessage(message.dataHeader, message.dataBody, limits);
         const prefix = new Uint8Array(8);
         const view = new DataView(prefix.buffer);
         view.setInt32(0, -1, true);
@@ -284,8 +294,10 @@ export async function* decodeFlightBatches(
   yield* decodeRecordBatches(bytes(), signal);
 }
 
-export async function flightSchemaFromIpc(schemaBytes: Uint8Array): Promise<Schema> {
-  const reader = await RecordBatchReader.from(schemaBytes);
+export async function flightSchemaFromIpc(
+  schemaBytes: Uint8Array, limits?: ArrowIpcReadLimits,
+): Promise<Schema> {
+  const reader = await RecordBatchReader.from(validateIpcStream(iterateWithSignal([schemaBytes]), limits));
   try {
     await reader.open();
     return reader.schema;

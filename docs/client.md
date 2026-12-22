@@ -59,8 +59,9 @@ ticket. Tickets accept a string or `Uint8Array`.
 `getFlightInfo`, `pollFlightInfo`, and `getSchema` return promises.
 `listFlights`, `doGet`, `doAction`, and `listActions` return async iterables.
 `handshake` accepts an async iterable of requests and yields responses.
-`authenticateBasic(username, password)` performs the BasicAuth handshake and
-stores a returned bearer token on the client.
+`authenticateBasic(username, password)` sends Basic authorization metadata during
+the handshake and stores a returned bearer token on the client. It also accepts
+the legacy BasicAuth handshake response.
 
 For Arrow data, `doGetBatches(ticket)` decodes a stream into record batches.
 `doPutBatches(descriptor, batches)` writes a schema and batches, then yields
@@ -73,6 +74,28 @@ duplex stream for applications that work directly with `FlightData`.
 and FlightData. Supply `schema` to encode an empty stream. A descriptor and
 app metadata are applied to the first schema message; subsequent messages
 carry the batch data.
+
+IPC and Flight batch readers validate message metadata before decoding. The
+default limits are 16 MiB of metadata, 256 MiB of body data, 256 MiB per IPC
+file, 16 million rows per batch, 65,536 fields, 131,072 buffers, and 64 levels
+of schema nesting. Set `ArrowIpcReadLimits` to tune these limits for a trusted
+workload. The maximum configurable nesting depth is 256.
+
+```ts
+import { decodeFlightBatches } from "arrow-flight/flight";
+
+for await (const batch of decodeFlightBatches(messages, signal, {
+  maxBodyBytes: 32 * 1024 * 1024,
+  maxRows: 1_000_000,
+})) {
+  consume(batch);
+}
+```
+
+The same limits are available as the third argument to `decodeIpcBatches`
+and the second argument to `flightSchemaFromIpc`. Compressed messages require
+`allowCompressed: true` and a trusted Arrow compression codec. The expanded
+size is checked against `maxBodyBytes` before decoding.
 
 ## Endpoint locations
 
