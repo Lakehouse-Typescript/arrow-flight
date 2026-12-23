@@ -26,6 +26,7 @@ import {
   pathDescriptor,
   ticket,
 } from "../dist/index.js";
+import { Action as FlightAction, ActionType as FlightActionType } from "../dist/flight/index.js";
 import { FlightError } from "../dist/errors.js";
 import { asAsync, collect, sampleBatches, sampleIpc } from "../support/helpers.mjs";
 
@@ -707,3 +708,31 @@ describe("Flight endpoint routing", () => {
   });
 });
 
+
+it("exports generated Flight messages from the Flight entry point", () => {
+  assert.equal(typeof FlightAction.create, "function");
+  assert.equal(typeof FlightActionType.create, "function");
+});
+
+it("cancels a server stream when the reader breaks early", { timeout: 3000 }, async () => {
+  const stopped = Promise.withResolvers();
+  const server = new FlightServer({
+    async *listFlights(context) {
+      context.signal.addEventListener("abort", stopped.resolve, { once: true });
+      yield info;
+      await stopped.promise;
+    },
+  });
+  const port = await server.start("127.0.0.1:0");
+  const reader = new FlightClient(`127.0.0.1:${port}`);
+  try {
+    for await (const flight of reader.listFlights()) {
+      assert.equal(flight.endpoint.length, 1);
+      break;
+    }
+    await stopped.promise;
+  } finally {
+    reader.close();
+    server.forceShutdown();
+  }
+});

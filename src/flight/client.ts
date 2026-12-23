@@ -293,6 +293,10 @@ export class FlightClient {
     value: T,
     options: FlightCallOptions,
   ): T {
+    // Cancel the RPC when the reader closes the response stream early.
+    value.once("close", () => {
+      if (!value.readableEnded) value.cancel();
+    });
     return captureResponseMetadata(bindAbort(value, options.signal), options.responseMetadata);
   }
 
