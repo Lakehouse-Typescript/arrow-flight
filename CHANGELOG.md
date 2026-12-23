@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Cancel server-side Flight streams when a client stops reading early.
+- Export generated Flight message and enum values at runtime.
+
 ## 0.2.0
 
 - Add endpoint-specific credentials, metadata, TLS, and channel settings for
