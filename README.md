@@ -28,39 +28,16 @@ The client prints rows with IDs `1` and `2`, then closes the local server.
 
 ```ts
 import { tableFromArrays } from "apache-arrow";
-import {
-  FlightClient,
-  FlightEndpoint,
-  FlightInfo,
-  FlightServer,
-  encodeFlightBatches,
-  flightSchemaToIpc,
-  pathDescriptor,
-  ticket,
-} from "arrow-flight";
+import { FlightClient, FlightServer, pathDescriptor, tableProducer } from "arrow-flight";
 
 const table = tableFromArrays({ id: new Int32Array([1, 2]) });
-const flightInfo = FlightInfo.create({
-  flightDescriptor: pathDescriptor("demo", "people"),
-  schema: flightSchemaToIpc(table.schema),
-  endpoint: [FlightEndpoint.create({ ticket: ticket("people") })],
-  totalRecords: BigInt(table.numRows),
-});
-
-const server = new FlightServer({
-  getFlightInfo() {
-    return flightInfo;
-  },
-  doGet() {
-    return encodeFlightBatches(table.batches);
-  },
-});
+const server = new FlightServer(tableProducer(["demo", "people"], table));
 
 const port = await server.start("127.0.0.1:0");
 const client = new FlightClient(`127.0.0.1:${port}`);
 try {
   const info = await client.getFlightInfo(pathDescriptor("demo", "people"));
-  for await (const batch of client.doGetEndpointBatches(info.endpoint[0])) {
+  for await (const batch of client.doGetEndpointBatches(info.endpoint[0]!)) {
     console.log(batch.toArray());
   }
 } finally {
