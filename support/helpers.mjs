@@ -1,4 +1,4 @@
-import { tableFromArrays, tableToIPC } from "apache-arrow";
+import { tableFromArrays, tableToIPC } from "arrow-typescript";
 
 export const sampleTable = tableFromArrays({
   id: new Int32Array([1, 2]),

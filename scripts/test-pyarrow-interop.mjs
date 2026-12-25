@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { Dictionary, Int32, RecordBatch, tableFromArrays, Utf8, vectorFromArray } from "apache-arrow";
+import { dictionaryFromArray, recordBatchFromArrays, tableFromArrays, vectorFromArray } from "arrow-typescript";
 import {
   encodeFlightBatches,
   decodeFlightBatches,
@@ -20,11 +20,10 @@ import {
 
 const script = fileURLToPath(new URL("./pyarrow-interop.py", import.meta.url));
 const table = tableFromArrays({ id: new Int32Array([1, 2]), name: ["Ada", "Lin"] });
-const dictionaryType = new Dictionary(new Utf8(), new Int32(), 0);
 function dictionaryBatch(ids, labels) {
-  return new RecordBatch({
-    id: vectorFromArray(ids, new Int32()).data[0],
-    label: vectorFromArray(labels, dictionaryType).data[0],
+  return recordBatchFromArrays({
+    id: vectorFromArray(ids, "int32"),
+    label: dictionaryFromArray(labels),
   });
 }
 const dictionaryBatches = [dictionaryBatch([1, 2], ["Ada", "Lin"]), dictionaryBatch([3, 4], ["Lin", "Ada"])];
@@ -58,7 +57,7 @@ const server = new FlightServer({
     };
     for await (const batch of decodeFlightBatches(requests())) {
       count += batch.numRows;
-      if (dictionary) rows.push(...batch.toArray().map((row) => row.toJSON()));
+      if (dictionary) rows.push(...batch.toArray());
     }
     yield PutResult.create({ appMetadata: Buffer.from(dictionary ? JSON.stringify(rows) : String(count)) });
   },
@@ -114,7 +113,7 @@ try {
   const exchanged = await collect(client.doExchangeBatches(table.batches, { descriptor }));
   assert.deepEqual(exchanged.flatMap((batch) => Array.from(batch.getChild("id"))), [1, 2]);
   const dictionaries = await collect(client.doGetBatches(ticket("dictionary")));
-  assert.deepEqual(dictionaries.flatMap((batch) => batch.toArray().map((row) => row.toJSON())), dictionaryRows);
+  assert.deepEqual(dictionaries.flatMap((batch) => batch.toArray()), dictionaryRows);
   const dictionaryResults = await collect(client.doPutBatches(dictionaryDescriptor, dictionaryBatches));
   assert.deepEqual(JSON.parse(Buffer.from(dictionaryResults[0].appMetadata).toString()), dictionaryRows);
   console.log("PyArrow and TypeScript Flight streams verified in both directions.");

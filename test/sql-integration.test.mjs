@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Metadata, status } from "@grpc/grpc-js";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import {
   decodeFlightBatches,
   encodeFlightBatches,

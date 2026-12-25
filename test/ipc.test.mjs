@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Decimal, Dictionary, Field, Int32, List, RecordBatch, Schema, Struct, tableFromArrays, vectorFromArray } from "apache-arrow";
+import { decimal, DictionaryVector, field, list, recordBatchFromArrays, schema as makeSchema, struct, tableFromArrays, vectorFromArray } from "arrow-typescript";
 import {
   decodeFlightBatches,
   decodeIpcBatches,
@@ -96,23 +96,23 @@ describe("Arrow IPC and FlightData streams", () => {
   });
 
   it("checks decimal parameters in nested and dictionary types", async () => {
-    const value = new Uint32Array([1234, 0, 0, 0]);
+    const value = 1234n;
     const variants = [
       { type: (decimal) => decimal, values: [value] },
-      { type: (decimal) => new Struct([new Field("amount", decimal, true)]), values: [{ amount: value }] },
-      { type: (decimal) => new List(new Field("item", decimal, true)), values: [[value]] },
-      { type: (decimal) => new Dictionary(decimal, new Int32(), 7), values: [value] },
+      { type: (decimal) => struct([field("amount", decimal, true)]), values: [{ amount: value }] },
+      { type: (decimal) => list(decimal), values: [[value]] },
+      { type: (decimal) => decimal, values: [value], dictionary: true },
     ];
-    for (const { type, values } of variants) {
-      const vector = vectorFromArray(values, type(new Decimal(4, 10)));
-      const batch = new RecordBatch({ value: vector.data[0] });
-      for (const decimal of [new Decimal(2, 10), new Decimal(4, 11), new Decimal(4, 10, 256)]) {
-        const schema = new Schema([new Field("value", type(decimal), true)]);
+    for (const { type, values, dictionary } of variants) {
+      const vector = vectorFromArray(values, type(decimal(10, 4)));
+      const batch = recordBatchFromArrays({ value: dictionary ? new DictionaryVector(vectorFromArray([0], "int32"), vector) : vector });
+      for (const changed of [decimal(10, 2), decimal(11, 4), decimal(10, 4, 256)]) {
+        const schema = makeSchema([field("value", type(changed), true)]);
         await assert.rejects(collect(encodeFlightBatches([batch], { schema })), /stream schema/);
       }
-      const schema = new Schema(
-        [new Field("value", type(new Decimal(4, 10)), true, new Map([["field", "metadata"]]))],
-        new Map([["schema", "metadata"]]),
+      const schema = makeSchema(
+        [field("value", type(decimal(10, 4)), true, { field: "metadata" })],
+        { schema: "metadata" },
       );
       const frames = await collect(encodeFlightBatches([batch], { schema }));
       assert.equal((await collect(decodeFlightBatches(frames)))[0].numRows, 1);

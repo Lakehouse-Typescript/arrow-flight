@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import { status } from "@grpc/grpc-js";
 import { FlightClient, FlightServer, pathDescriptor, tableProducer, ticket } from "../dist/index.js";
 

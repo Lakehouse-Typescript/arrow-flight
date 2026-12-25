@@ -1,4 +1,4 @@
-import type { RecordBatch, Schema } from "apache-arrow";
+import type { RecordBatch, Schema } from "arrow-typescript";
 import type { FlightBatchOptions, FlightCallOptions } from "../flight/client.js";
 import { FlightClient, commandDescriptor } from "../flight/client.js";
 import { decodeAny, encodeAny, anyTypeName } from "../protocol/any.js";

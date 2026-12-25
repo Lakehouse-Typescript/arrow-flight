@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tableToIPC, tableFromArrays, vectorFromArray, List, Field, Int32 } from "apache-arrow";
+import { tableToIPC, tableFromArrays, vectorFromArray, list } from "arrow-typescript";
 import { decodeFlightBatches, decodeIpcBatches, encodeFlightBatches, flightSchemaFromIpc } from "../dist/flight/ipc.js";
 import { collect, sampleBatches, sampleIpc, sampleTable } from "../support/helpers.mjs";
 
@@ -38,8 +38,7 @@ test("rejects malformed metadata before Arrow reads it", async () => {
 });
 
 test("preserves nested schemas within the configured depth", async () => {
-  const nested = vectorFromArray([[[1, 2], [3]], null], new List(new Field("item",
-    new List(new Field("item", new Int32(), true)), true)));
+  const nested = vectorFromArray([[[1, 2], [3]], null], list(list("int32")));
   const table = tableFromArrays({ nested });
   const bytes = tableToIPC(table, "stream");
   assert.equal((await collect(decodeIpcBatches([bytes])))[0].numRows, 2);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tableFromArrays, tableFromIPC } from "apache-arrow";
+import { tableFromArrays, tableFromIPC } from "arrow-typescript";
 import {
   decodeFlightBatches,
   encodeFlightBatches,
@@ -62,7 +62,7 @@ const server = new FlightServer(new FlightSqlService({
   async *doPut(_context, command, messages) {
     if (command.type === "CommandPreparedStatementQuery") {
       const values = [];
-      for await (const batch of decodeFlightBatches(messages)) values.push(...batch.getChildAt(0));
+      for await (const batch of decodeFlightBatches(messages)) values.push(...batch.columns[0]);
       assert.deepEqual(values, [42n]);
       yield flightSqlPreparedStatementBindResult(Buffer.from("bound:42"));
     } else {

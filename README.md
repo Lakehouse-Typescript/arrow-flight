@@ -12,7 +12,7 @@ conversion, endpoint routing, and typed Flight SQL client and server APIs.
 ## Install
 
 ```sh
-npm install arrow-flight apache-arrow
+npm install arrow-flight arrow-typescript
 ```
 
 Node.js 22.15 or newer is supported. gRPC messages default to a 64 MiB limit.
@@ -27,7 +27,7 @@ Save this as `example.mts` and run `node --experimental-strip-types example.mts`
 The client prints rows with IDs `1` and `2`, then closes the local server.
 
 ```ts
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 import { FlightClient, FlightServer, pathDescriptor, tableProducer } from "arrow-flight";
 
 const table = tableFromArrays({ id: new Int32Array([1, 2]) });

@@ -22,7 +22,7 @@ import {
   pathDescriptor,
   ticket,
 } from "arrow-flight";
-import { tableFromArrays } from "apache-arrow";
+import { tableFromArrays } from "arrow-typescript";
 
 const table = tableFromArrays({ id: new Int32Array([1, 2]) });
 const info = FlightInfo.create({

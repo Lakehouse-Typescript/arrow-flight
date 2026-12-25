@@ -8,7 +8,7 @@ import {
   type ClientUnaryCall,
   type ServiceError,
 } from "@grpc/grpc-js";
-import type { RecordBatch, Schema } from "apache-arrow";
+import type { RecordBatch, Schema } from "arrow-typescript";
 import {
   Action,
   BasicAuth,

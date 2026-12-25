@@ -1,5 +1,5 @@
 import { status } from "@grpc/grpc-js";
-import type { Table } from "apache-arrow";
+import type { Table } from "arrow-typescript";
 import { FlightEndpoint, FlightInfo, SchemaResult, type FlightDescriptor } from "../generated/Flight_pb.js";
 import { pathDescriptor, ticket } from "../flight/client.js";
 import { encodeFlightBatches, flightSchemaToIpc } from "../flight/ipc.js";
