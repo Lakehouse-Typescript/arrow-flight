@@ -1,5 +1,7 @@
 # Arrow Flight
 
+Node.js 22.15+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+
 Apache Arrow Flight RPC and Flight SQL for Node.js and TypeScript. The package
 provides protocol bindings, streaming gRPC clients and servers, Arrow IPC
 conversion, endpoint routing, and typed Flight SQL client and server APIs.
@@ -20,6 +22,9 @@ Set `grpc.max_receive_message_length` and `grpc.max_send_message_length` in
 ## Run a local Flight server and client
 
 This complete example serves two rows and reads them back over Flight:
+
+Save this as `example.mts` and run `node --experimental-strip-types example.mts`.
+The client prints rows with IDs `1` and `2`, then closes the local server.
 
 ```ts
 import { tableFromArrays } from "apache-arrow";
@@ -113,3 +118,6 @@ npm install
 npm run build
 npm test
 ```
+
+[lh-pkg]: https://www.npmjs.com/package/arrow-flight
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

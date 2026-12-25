@@ -1,7 +1,7 @@
 {
   "name": "arrow-flight",
   "version": "0.3.0",
-  "description": "Apache Arrow Flight RPC and Flight SQL for TypeScript and JavaScript.",
+  "description": "Build Apache Arrow Flight and Flight SQL clients and servers in TypeScript.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/arrow-flight.git"
@@ -57,6 +57,7 @@
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
     "proto",
     "docs",
     "README.md",
@@ -73,7 +74,7 @@
     "test:pyarrow-interop": "npm run build && node scripts/test-pyarrow-interop.mjs",
     "test:adbc-interop": "npm run build && node scripts/test-adbc-interop.mjs",
     "test:coverage": "npm run build && node --experimental-test-coverage --test --test-coverage-include='dist/**/*.js' --test-coverage-exclude='dist/generated/**' --test-coverage-lines=99 --test-coverage-functions=99 --test-coverage-branches=90 \"test/*.test.mjs\"",
-    "prepack": "npm run build"
+    "prepack": "npm run build -- --sourceMap false"
   },
   "dependencies": {
     "@grpc/grpc-js": ">=1.14.7",
