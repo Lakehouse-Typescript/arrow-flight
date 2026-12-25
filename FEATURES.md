@@ -8,6 +8,7 @@
 ## Stream record batches
 
 - Read a ticket through the Flight client and consume batches as they arrive.
+- Pass `arrow-typescript` record batches between a Flight producer and a streaming client.
 - Encode and decode Arrow IPC payloads for custom gRPC producers.
 
 ## Run Flight SQL
