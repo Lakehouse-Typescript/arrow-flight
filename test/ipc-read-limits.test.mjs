@@ -45,3 +45,11 @@ test("preserves nested schemas within the configured depth", async () => {
   assert.equal((await collect(decodeIpcBatches([bytes])))[0].numRows, 2);
   await assert.rejects(flightSchemaFromIpc(bytes, { maxDepth: 2 }), /schema size/);
 });
+
+test("applies the IPC metadata budget inside a valid Flight frame", async () => {
+  const messages = await collect(encodeFlightBatches(sampleBatches));
+  const maxMetadataBytes = Math.max(...messages.map(({ dataHeader }) => dataHeader.byteLength));
+  const read = (limit) => collect(decodeFlightBatches(messages, undefined, { maxMetadataBytes: limit }));
+  assert.equal((await read(maxMetadataBytes))[0].numRows, 2);
+  await assert.rejects(read(maxMetadataBytes - 1), /metadata size/);
+});
