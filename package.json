@@ -1,6 +1,6 @@
 {
   "name": "arrow-flight",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Stream Apache Arrow record batches over gRPC and build Flight SQL clients and servers in TypeScript.",
   "repository": {
     "type": "git",
