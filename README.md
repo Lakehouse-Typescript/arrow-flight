@@ -1,13 +1,10 @@
-# Arrow Flight
+# Arrow Flight — RPC and Flight SQL for TypeScript
 
-Node.js 22.15+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Stream Apache Arrow record batches over gRPC and build Flight SQL clients and servers in TypeScript. Use typed APIs in Node.js to convert Arrow IPC data, route requests to endpoints, and serve query results.
 
-Apache Arrow Flight RPC and Flight SQL for Node.js and TypeScript. The package
-provides protocol bindings, streaming gRPC clients and servers, Arrow IPC
-conversion, endpoint routing, and typed Flight SQL client and server APIs.
+Node.js 22.15+ · [`arrow-flight` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#run-a-local-flight-server-and-client) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](LICENSE)
-
 
 ## Install
 

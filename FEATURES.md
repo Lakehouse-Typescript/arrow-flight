@@ -1,5 +1,7 @@
 # Arrow Flight features
 
+[Quick start](README.md#run-a-local-flight-server-and-client) · [arrow-flight](README.md)
+
 ## Serve Arrow tables
 
 - Expose a table at a Flight path with `tableProducer`.
