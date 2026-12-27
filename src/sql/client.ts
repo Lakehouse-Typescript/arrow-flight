@@ -605,6 +605,11 @@ export class FlightSqlPreparedStatement {
     return this.client.executePreparedStatementUpdate(this.handleValue, options);
   }
 
+  /** Calls `close()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
   close(options: FlightCallOptions = {}): Promise<void> {
     return this.client.closePreparedStatement(this.handleValue, options);
   }

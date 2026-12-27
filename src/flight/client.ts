@@ -516,6 +516,11 @@ export class FlightClient {
     return firstActionResult(this.doAction(action, options), FlightEndpoint.decode, "FlightEndpoint");
   }
 
+  /** Calls `close()` at the end of a `using` scope. */
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
   close(): void {
     this.grpc.close();
   }

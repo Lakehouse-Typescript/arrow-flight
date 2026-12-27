@@ -88,6 +88,14 @@ The protocol definitions are from Apache Arrow commit
 `bd935f3b2444a95b9a5d9ad3e74f50040eb1355f`. See [LICENSE](LICENSE),
 [NOTICE](NOTICE), and [protocol provenance](proto/UPSTREAM.md).
 
+## Resource cleanup
+
+Use `using` with `FlightClient` to call `close()` on scope exit. Use `await using` with
+`FlightServer` and `FlightSqlPreparedStatement` to call `close()` on scope exit.
+
+Declare the server first, then the client, then a prepared statement. Scope exit closes
+the statement while the client is still connected.
+
 ## Development
 
 Build and check the package from a local checkout.
