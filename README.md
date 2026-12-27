@@ -96,6 +96,12 @@ Use `using` with `FlightClient` to call `close()` on scope exit. Use `await usin
 Declare the server first, then the client, then a prepared statement. Scope exit closes
 the statement while the client is still connected.
 
+## Narrow caught errors
+
+Import `isFlightError` from `arrow-flight` or `arrow-flight/errors`.
+`isFlightError(error, 14)` narrows `error.code` to `14`. Pass several values
+to match any of them, or just `error` to match the class.
+
 ## Development
 
 Build and check the package from a local checkout.
