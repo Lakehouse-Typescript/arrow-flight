@@ -106,5 +106,16 @@ npm run build
 npm test
 ```
 
+### Size an IPC read
+
+Account for Arrow metadata as well as the Flight message carrying it. The
+fixtures split streams across chunks and check the metadata budget inside an
+otherwise valid frame.
+
+```sh
+npm run build
+node --test test/ipc-read-limits.test.mjs
+```
+
 [lh-pkg]: https://www.npmjs.com/package/arrow-flight
 [lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
