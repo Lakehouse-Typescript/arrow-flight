@@ -35,6 +35,26 @@ describe("google.protobuf.Any helpers", () => {
     assert.equal(anyTypeName("Message"), "Message");
   });
 
+  it("owns the decoded payload even for a pooled Buffer slice", () => {
+    const prefix = "\uFEFFtypes";
+    const input = Buffer.from(encodeAny("demo.Payload", bytes(7, 9), prefix));
+    const decoded = decodeAny(input);
+    input.fill(0);
+    assert.deepEqual([...decoded.value], [7, 9]);
+    assert.equal(decoded.typeUrl, prefix + "/demo.Payload");
+  });
+
+  it("rejects tags and lengths that wrap at 32 bits", () => {
+    const url = encodeAny("demo.Payload", bytes());
+    for (const extra of [
+      [0, 1],
+      [0x92, 0x80, 0x80, 0x80, 0x10, 0],
+      [0x12, 0x80, 0x80, 0x80, 0x80, 0x10],
+      [0x18, ...Array(9).fill(0x80), 2],
+      [0x33, 0, 0, 0x34],
+    ]) assert.throws(() => decodeAny(bytes(...url, ...extra)));
+  });
+
   it("skips protobuf unknown fields of every supported wire type", () => {
     const nestedGroup = bytes(
       0x33,

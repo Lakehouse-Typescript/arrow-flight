@@ -33,14 +33,22 @@ const port = await server.start("127.0.0.1:0");
 const client = new FlightClient(`127.0.0.1:${port}`);
 try {
   const info = await client.getFlightInfo(pathDescriptor("demo", "people"));
-  for await (const batch of client.doGetEndpointBatches(info.endpoint[0]!)) {
-    for (const id of batch.getChild("id")!) console.log(id);
+  for (const endpoint of info.endpoint) {
+    for await (const batch of client.doGetEndpointBatches(endpoint)) {
+      const ids = batch.getChild("id");
+      if (!ids) throw new Error("Expected an id column");
+      for (const id of ids) console.log(id);
+    }
   }
 } finally {
   client.close();
   await server.close();
 }
 ```
+
+Each endpoint describes one part of the result. The outer loop visits every
+part once. The inner loop processes one batch at a time, so you can read a
+large result while keeping just the current batch in your application.
 
 ## Flight SQL
 

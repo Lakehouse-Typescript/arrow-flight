@@ -1,5 +1,5 @@
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export interface ProtoAny {
   readonly typeUrl: string;
@@ -22,6 +22,7 @@ function readVarint(bytes: Uint8Array, start: number): { value: number; next: nu
   let shift = 0;
   for (let index = start; index < bytes.length && shift < 35; index++) {
     const byte = bytes[index]!;
+    if (shift === 28 && byte > 0x0f) break;
     value |= (byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) return { value: value >>> 0, next: index + 1 };
     shift += 7;
@@ -31,7 +32,9 @@ function readVarint(bytes: Uint8Array, start: number): { value: number; next: nu
 
 function skipVarint(bytes: Uint8Array, start: number): number {
   for (let index = start; index < bytes.length && index < start + 10; index++) {
-    if ((bytes[index]! & 0x80) === 0) return index + 1;
+    const byte = bytes[index]!;
+    if (index === start + 9 && byte > 1) break;
+    if ((byte & 0x80) === 0) return index + 1;
   }
   throw new Error("Invalid protobuf varint in google.protobuf.Any.");
 }
@@ -43,6 +46,7 @@ function skipGroup(bytes: Uint8Array, start: number, groupField: number, depth =
     const tag = readVarint(bytes, offset);
     offset = tag.next;
     const field = tag.value >>> 3;
+    if (field === 0) throw new Error("Invalid protobuf field in google.protobuf.Any.");
     const wireType = tag.value & 7;
 
     if (wireType === 4) {
@@ -80,20 +84,22 @@ function append(...chunks: readonly Uint8Array[]): Uint8Array {
 
 export function encodeAny(typeName: string, value: Uint8Array, typeUrlPrefix = "type.googleapis.com"): Uint8Array {
   const typeUrl = encoder.encode(`${typeUrlPrefix.replace(/\/$/, "")}/${typeName.replace(/^\./, "")}`);
-  const urlField = append(varint(10), varint(typeUrl.byteLength), typeUrl);
-  const valueField = value.byteLength === 0 ? new Uint8Array(0) : append(varint(18), varint(value.byteLength), value);
-  return append(urlField, valueField);
+  const urlLength = varint(typeUrl.byteLength);
+  return value.byteLength === 0
+    ? append(Uint8Array.of(10), urlLength, typeUrl)
+    : append(Uint8Array.of(10), urlLength, typeUrl, Uint8Array.of(18), varint(value.byteLength), value);
 }
 
 export function decodeAny(bytes: Uint8Array): ProtoAny {
   let typeUrl = "";
-  let value = new Uint8Array(0);
+  let value: Uint8Array | undefined;
   let offset = 0;
 
   while (offset < bytes.byteLength) {
     const tag = readVarint(bytes, offset);
     offset = tag.next;
     const field = tag.value >>> 3;
+    if (field === 0) throw new Error("Invalid protobuf field in google.protobuf.Any.");
     const wireType = tag.value & 7;
 
     if (wireType === 2) {
@@ -101,10 +107,9 @@ export function decodeAny(bytes: Uint8Array): ProtoAny {
       offset = length.next;
       const end = offset + length.value;
       if (end > bytes.byteLength) throw new Error("Invalid protobuf length in google.protobuf.Any.");
-      const contents = bytes.slice(offset, end);
+      if (field === 1) typeUrl = decoder.decode(bytes.subarray(offset, end));
+      else if (field === 2) value = bytes.subarray(offset, end);
       offset = end;
-      if (field === 1) typeUrl = decoder.decode(contents);
-      else if (field === 2) value = contents;
     } else if (wireType === 0) {
       offset = skipVarint(bytes, offset);
     } else if (wireType === 1) {
@@ -120,7 +125,8 @@ export function decodeAny(bytes: Uint8Array): ProtoAny {
   }
 
   if (typeUrl.length === 0) throw new Error("google.protobuf.Any is missing its type_url.");
-  return { typeUrl, value };
+  // Copy only the last value. Buffer.slice() would retain the input frame.
+  return { typeUrl, value: value ? new Uint8Array(value) : new Uint8Array(0) };
 }
 
 export function anyTypeName(typeUrl: string): string {
