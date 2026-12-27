@@ -25,6 +25,8 @@
   "engines": {
     "node": ">=22.15"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
@@ -53,7 +55,8 @@
     "./protocol": {
       "types": "./dist/protocol/index.d.ts",
       "import": "./dist/protocol/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",

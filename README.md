@@ -4,9 +4,13 @@ Stream Apache Arrow record batches over gRPC and build Flight SQL clients and se
 
 Node.js 22.15+ · [`arrow-flight` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#run-a-local-flight-server-and-client) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](LICENSE)
+[Quick start](#run-a-local-flight-server-and-client) · [Flight SQL](#flight-sql) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](LICENSE)
 
 ## Install
+
+For the round trip below, install the transport and its optional table
+provider together. `arrow-typescript` builds the in-memory columns, and
+`arrow-flight` carries the batches over gRPC.
 
 ```sh
 npm install arrow-flight arrow-typescript
