@@ -18,10 +18,9 @@ Set `grpc.max_receive_message_length` and `grpc.max_send_message_length` in
 
 ## Run a local Flight server and client
 
-This complete example serves two rows and reads them back over Flight:
-
 Save this as `example.mts` and run `node --experimental-strip-types example.mts`.
-The client prints rows with IDs `1` and `2`, then closes the local server.
+The server chooses a free loopback port. The client reads the ID column
+directly from each batch, prints `1` and `2`, then closes the connection.
 
 ```ts
 import { tableFromArrays } from "arrow-typescript";
@@ -35,7 +34,7 @@ const client = new FlightClient(`127.0.0.1:${port}`);
 try {
   const info = await client.getFlightInfo(pathDescriptor("demo", "people"));
   for await (const batch of client.doGetEndpointBatches(info.endpoint[0]!)) {
-    console.log(batch.toArray());
+    for (const id of batch.getChild("id")!) console.log(id);
   }
 } finally {
   client.close();
