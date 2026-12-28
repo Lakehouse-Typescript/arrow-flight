@@ -1,12 +1,14 @@
-# Apache Arrow Flight and Flight SQL for TypeScript
+# Arrow Flight TypeScript — Stream Apache Arrow data with Flight and Flight SQL
 
 Stream Arrow record batches over gRPC in Node.js. Use `arrow-flight` to publish a table, retrieve batches by ticket or build a Flight SQL client and server.
 
-[`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
+Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
-## Install
+<a id="install"></a>
 
-Use Node.js 22.15+. Install the Flight transport and the Arrow table library for this example.
+## Quick start
+
+Install the Flight transport and the Arrow table library for this example.
 
 ```sh
 npm install arrow-flight arrow-typescript
@@ -53,5 +55,3 @@ Use `FlightSqlClient` for queries, prepared statements and transactions. Impleme
 The default gRPC message limit is 64 MiB. For larger batches, set `grpc.max_receive_message_length` and `grpc.max_send_message_length` in `channelOptions` or `serverOptions`.
 
 [Client](docs/client.md) · [Server](docs/server.md) · [Protocol](docs/protocol.md) · [Testing](docs/testing.md) · [Upstream sources](proto/UPSTREAM.md)
-
-[Apache 2.0](LICENSE) · [NOTICE](NOTICE)
