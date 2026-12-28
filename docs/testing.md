@@ -40,3 +40,14 @@ Flight SQL driver.
 Coverage includes built JavaScript for hand-written modules under `dist/` and
 excludes generated protobuf bindings under `dist/generated/`. The coverage
 command applies its thresholds locally; it is separate from CI configuration.
+
+## Size an IPC read
+
+Account for Arrow metadata as well as the Flight message carrying it. The
+fixtures split streams across chunks and check the metadata budget inside an
+otherwise valid frame.
+
+```sh
+npm run build
+node --test test/ipc-read-limits.test.mjs
+```

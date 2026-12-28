@@ -140,3 +140,16 @@ waiting for stalled input sources when cancelled.
 Authentication and action helpers wait for the RPC to complete before returning
 its result.
 
+## Resource cleanup
+
+Use `using` with `FlightClient` to call `close()` on scope exit. Use `await using` with
+`FlightServer` and `FlightSqlPreparedStatement` to call `close()` on scope exit.
+
+Declare the server first, then the client, then a prepared statement. Scope exit closes
+the statement while the client is still connected.
+
+## Narrow caught errors
+
+Import `isFlightError` from `arrow-flight` or `arrow-flight/errors`.
+`isFlightError(error, 14)` narrows `error.code` to `14`. Pass several values
+to match any of them, or just `error` to match the class.
