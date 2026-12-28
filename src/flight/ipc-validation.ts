@@ -77,14 +77,23 @@ class FlatBuffer {
     return new Table(this, this.indirect(0));
   }
 
-  string(offset: number, budget: ValidationBudget): void {
-    if (!offset) return;
+  string(offset: number, budget: ValidationBudget, runChild?: "run_ends" | "values"): void {
+    if (!offset) {
+      if (runChild) invalid("run-end child name");
+      return;
+    }
     const start = this.indirect(offset);
     const length = this.view.getUint32(start, true);
     this.range(start + 4, length + 1);
     if (this.bytes[start + 4 + length] !== 0) invalid("string terminator");
     budget.stringBytes += length;
     if (budget.stringBytes > this.bytes.length) invalid("string size");
+    if (runChild) {
+      if (length !== runChild.length) invalid("run-end child name");
+      for (let i = 0; i < length; i++) {
+        if (this.bytes[start + 4 + i] !== runChild.charCodeAt(i)) invalid("run-end child name");
+      }
+    }
   }
 
   vector(offset: number, width: number, limit: number): { start: number; length: number } {
@@ -190,15 +199,19 @@ function validateIntType(type: Table): void {
   type.int8(1);
 }
 
-function validateField(field: Table, budget: ValidationBudget, depth: number): void {
+function validateField(field: Table, budget: ValidationBudget, depth: number, runChild?: "run_ends" | "values"): void {
   const { limits } = budget;
   if (depth > limits.maxDepth || ++budget.fields > limits.maxFields) invalid("schema size");
   const buffer = field.buffer;
-  buffer.string(field.field(0, 4), budget);
-  field.int8(1);
+  buffer.string(field.field(0, 4), budget, runChild);
+  const nullable = field.int8(1);
   const kind = field.int8(2);
   const type = field.table(3, true)!;
   const dictionary = field.table(4);
+  if (runChild === "run_ends" && (kind !== 2 || nullable || dictionary ||
+    type.int8(1) !== 1 || ![16, 32, 64].includes(type.int32(0)))) {
+    invalid("run-end index type");
+  }
   if (dictionary) {
     dictionary.int64(0);
     const indexType = dictionary.table(1);
@@ -209,6 +222,7 @@ function validateField(field: Table, budget: ValidationBudget, depth: number): v
 
   switch (kind) {
     case 1: case 4: case 5: case 6: case 12: case 13: case 19: case 20: case 21:
+    case 22: case 23: case 24: case 25: case 26:
       break;
     case 2:
       validateIntType(type);
@@ -222,8 +236,11 @@ function validateField(field: Table, budget: ValidationBudget, depth: number): v
       }
       type.int32(1);
       break;
-    case 8: case 11: case 18:
+    case 8: case 18:
       type.int16(0);
+      break;
+    case 11:
+      if (![0, 1, 2].includes(type.int16(0))) invalid("interval unit");
       break;
     case 9:
       type.int16(0);
@@ -250,14 +267,18 @@ function validateField(field: Table, budget: ValidationBudget, depth: number): v
   }
 
   const children = field.vector(5, 4, limits.maxFields);
-  if ([12, 16, 17, 21].includes(kind) && children.length !== 1) invalid("list children");
-  if (![12, 13, 14, 16, 17, 21].includes(kind) && children.length !== 0) invalid("primitive children");
+  if ([12, 16, 17, 21, 25, 26].includes(kind)) {
+    if (children.length !== 1) invalid("list children");
+  } else if (kind === 22) {
+    if (children.length !== 2) invalid("run-end children");
+  } else if (kind !== 13 && kind !== 14 && children.length !== 0) invalid("primitive children");
   if (kind === 14) {
     const ids = type.vector(1, 4, limits.maxFields);
     if (ids.length !== 0 && ids.length !== children.length) invalid("union type ids");
   }
   for (let i = 0; i < children.length; i++) {
-    validateField(new Table(buffer, buffer.indirect(children.start + i * 4)), budget, depth + 1);
+    const child = new Table(buffer, buffer.indirect(children.start + i * 4));
+    validateField(child, budget, depth + 1, kind === 22 ? (i === 0 ? "run_ends" : "values") : undefined);
   }
   validateMetadata(field, 6, budget);
 }
@@ -313,9 +334,14 @@ function validateBatch(batch: Table, bodyLength: number, budget: ValidationBudge
     if (![0, 1].includes(compression.int8(0)) || compression.int8(1) !== 0) invalid("compression");
   }
   const counts = batch.vector(4, 8, limits.maxBuffers);
+  // Each binary or UTF-8 view has one field node and two fixed buffers
+  // (validity and descriptors) in addition to its variable payload buffers.
+  if (counts.length > nodes.length) invalid("variadic buffer count");
+  let required = counts.length * 2;
   for (let i = 0; i < counts.length; i++) {
     const count = safeInt64(view, counts.start + i * 8);
-    if (count < 0 || count > limits.maxBuffers) invalid("variadic buffer count");
+    if (count < 0 || count > regions.length - required) invalid("variadic buffer count");
+    required += count;
   }
   return { compressed: !!compression, buffers };
 }
