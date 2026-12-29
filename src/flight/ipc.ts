@@ -4,7 +4,7 @@ import {
 } from "arrow-typescript";
 import { FlightData, type FlightDescriptor } from "../generated/Flight_pb.js";
 import { iterateWithSignal } from "./async.js";
-import { validateFlightMessage, validateIpcStream, type ArrowIpcReadLimits } from "./ipc-validation.js";
+import { framedHeader, validateFlightMessage, validateIpcStream, type ArrowIpcReadLimits } from "./ipc-validation.js";
 
 export type { ArrowIpcReadLimits } from "./ipc-validation.js";
 
@@ -69,12 +69,7 @@ export async function* encodeFlightBatches(
 
 export function flightSchemaToIpc(schema: Schema): Uint8Array {
   const { header } = createIPCMessageWriter(schema).schema;
-  const bytes = new Uint8Array(8 + header.length);
-  const view = new DataView(bytes.buffer);
-  view.setInt32(0, -1, true);
-  view.setInt32(4, header.length, true);
-  bytes.set(header, 8);
-  return bytes;
+  return framedHeader(header);
 }
 
 export async function* decodeIpcBatches(

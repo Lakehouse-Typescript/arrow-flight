@@ -35,7 +35,7 @@ export async function closeIterator<T>(
     try { void Promise.resolve(iterator.return()).catch(() => undefined); } catch { /* cleanup is best effort */ }
     return;
   }
-  await iterator.return();
+  await awaitWithSignal(iterator.return(), signal);
 }
 
 export async function* iterateWithSignal<T>(

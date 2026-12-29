@@ -4,6 +4,81 @@
 actions. The server side uses `FlightSqlService` and the
 `FlightSqlServiceHandlers` interface.
 
+## Publish a query
+
+`flightSqlQueryService` publishes a fixed set of reports. Each key is the exact
+SQL text a client can request. Each value supplies a fresh Arrow IPC stream
+through `arrowStream({ signal })`. A DataFusion query or DataFrame already
+implements this interface.
+
+```ts
+import { FlightClient, FlightServer, FlightSqlClient, flightSqlQueryService } from 'arrow-flight'
+import { SessionContext } from 'datafusion-typescript'
+
+const ctx = new SessionContext()
+ctx.register('orders', ctx.fromRows([{ id: 1, paid: true }, { id: 2, paid: false }]))
+const report = 'SELECT id FROM orders WHERE paid'
+const service = flightSqlQueryService(new Map([[report, ctx.sql(report)]]))
+const server = new FlightServer(service)
+const port = await server.start('127.0.0.1:0')
+const flight = new FlightClient(`127.0.0.1:${port}`)
+try {
+  const sql = new FlightSqlClient(flight)
+  for await (const batch of sql.query(report)) console.log(batch.toArray())
+} finally {
+  flight.close()
+  await server.close()
+  await ctx.close()
+}
+```
+
+Use current local builds of the Flight and DataFusion packages, plus
+`arrow-typescript` 0.2 or later for view strings. Give joined columns
+distinct SQL aliases so each field has its own name in a TypeScript row.
+The [Parquet walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/arrow-flight.md)
+also verifies a Python ADBC client.
+
+Each schema request opens the source through its first message and closes it.
+`GetFlightInfo` issues a single-use ticket. `DoGet` opens a fresh stream,
+checks that the encoded schema matches and forwards its messages. Values
+reflect the scan at retrieval time. For reproducible results, register a
+query on a fixed table snapshot. Use a repeatable source and emit its schema
+as the first chunk so discovery can finish before the first scan.
+
+The service accepts standalone SQL queries. Configure `ticketTtlMs` (default
+60,000), `maxPendingTickets` (default 256) and IPC `limits` in the second
+argument. A ticket is valid until its first read or expiry. Request fresh
+flight information for a replay. The underlying `FlightSqlService` supports
+custom handlers for parameters, updates, transactions and catalog requests.
+
+### Connect an IPC consumer
+
+```ts
+import { flightDataToIpcStream } from 'arrow-flight'
+
+const info = await sql.execute(report)
+const result = await consumer.fromArrow(
+  flightDataToIpcStream(flight.doGet(info.endpoint[0]!.ticket!))
+)
+```
+
+Here `consumer` is another DataFusion session. `fromArrow` collects the
+result into an in-memory frame. For batch-by-batch processing, iterate
+`sql.query(report)` directly as in the first example.
+
+`ipcStreamToFlightData(chunks, options)` accepts one Arrow IPC stream as
+a byte array or a sync or async iterable. Chunks may cross frame boundaries.
+The forward adapter takes a copy of each frame so a producer can refill
+its buffers. Pass `descriptor` and `appMetadata` to attach them to the schema message.
+For Arrow files, use `decodeIpcBatches` and `encodeFlightBatches`.
+
+`flightDataToIpcStream(messages, options)` produces one complete IPC stream
+per Flight result. It emits a framed header, the original body when present
+and a final end marker. Keep the Flight message buffers stable until the
+consumer advances. Application metadata travels separately in Flight.
+Both adapters accept `signal` and `limits` and validate each frame before
+forwarding it. The Arrow reader interprets the encoded arrays.
+
 ## Queries and Substrait
 
 `execute(query, transactionId?, options?)` returns `FlightInfo`. `query(...)`

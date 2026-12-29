@@ -75,6 +75,11 @@ and FlightData. Supply `schema` to encode an empty stream. A descriptor and
 app metadata are applied to the first schema message; subsequent messages
 carry the batch data.
 
+`decodeIpcBatches` reads Arrow streams and files from sync or async iterables
+of byte chunks. A producer can refill the same Node.js `Buffer` on each read.
+Arrow time-of-day columns retain their units, with `time32` values in seconds
+or milliseconds and `time64` values in microseconds or nanoseconds.
+
 IPC and Flight batch readers validate message metadata before decoding. The
 default limits are 16 MiB of metadata, 256 MiB of body data, 256 MiB per IPC
 file, 16 million rows per batch, 65,536 fields, 131,072 buffers, and 64 levels

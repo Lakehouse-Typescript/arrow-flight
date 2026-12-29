@@ -242,10 +242,13 @@ function validateField(field: Table, budget: ValidationBudget, depth: number, ru
     case 11:
       if (![0, 1, 2].includes(type.int16(0))) invalid("interval unit");
       break;
-    case 9:
-      type.int16(0);
-      if (![32, 64].includes(type.int32(1))) invalid("time width");
+    case 9: {
+      // Arrow Time defaults to milliseconds and 32 bits when these slots are omitted.
+      const unit = type.int16(0, 1);
+      if (unit < 0 || unit > 3) invalid("time unit");
+      if (type.int32(1, 32) !== (unit < 2 ? 32 : 64)) invalid("time width");
       break;
+    }
     case 10:
       type.int16(0);
       buffer.string(type.field(1, 4), budget);
@@ -390,9 +393,11 @@ function validateBody(message: ValidatedMessage, body: Uint8Array, limits: Limit
 
 export function validateFlightMessage(
   header: Uint8Array, body: Uint8Array, options?: ArrowIpcReadLimits,
-): void {
+): number {
   const limits = readLimits(options);
-  validateBody(validateMessage(header, limits), body, limits);
+  const message = validateMessage(header, limits);
+  validateBody(message, body, limits);
+  return message.type;
 }
 
 function validateFile(file: Uint8Array, limits: Limits): void {
@@ -477,28 +482,58 @@ class ByteCursor {
   }
 
   async remaining(prefix: Uint8Array, limit: number): Promise<Uint8Array> {
-    const chunks = [prefix];
+    const parts: Uint8Array[] = [];
     let size = prefix.length;
+    let current = prefix;
+    let used = size;
     while (await this.available()) {
       const chunk = this.chunk.subarray(this.offset);
       if (chunk.length > limit - size) invalid("file size");
-      chunks.push(chunk.slice());
+      if (current === prefix) {
+        // Include the prefix so a single-chunk file needs just one allocation.
+        current = new Uint8Array(size + chunk.length);
+        current.set(prefix);
+      } else if (chunk.length > current.length - used) {
+        parts.push(current.subarray(0, used));
+        current = new Uint8Array(Math.min(limit - size, Math.max(64 * 1024, chunk.length)));
+        used = 0;
+      }
+      // A Node Buffer slice shares storage that the producer can refill on its next read.
+      current.set(chunk, used);
+      used += chunk.length;
       size += chunk.length;
       this.offset = this.chunk.length;
     }
-    const result = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      result.set(chunk, offset);
-      offset += chunk.length;
-    }
-    return result;
+    if (!parts.length) return current;
+    parts.push(current.subarray(0, used));
+    return Buffer.concat(parts, size);
   }
 }
 
 export async function* validateIpcStream(
   chunks: AsyncIterable<Uint8Array>, options?: ArrowIpcReadLimits,
 ): AsyncGenerator<Uint8Array> {
+  for await (const frame of validatedIpcFrames(chunks, options, true)) {
+    if (frame.kind === "file") yield frame.file;
+    else {
+      yield frame.prefix;
+      if (frame.kind === "message") {
+        yield frame.header;
+        if (frame.body.length) yield frame.body;
+      }
+    }
+  }
+}
+
+type IpcFrame =
+  | { kind: "file"; file: Uint8Array }
+  | { kind: "end"; prefix: Uint8Array }
+  | { kind: "message"; prefix: Uint8Array; header: Uint8Array; body: Uint8Array; type: number };
+
+/** Keep message boundaries even for an empty record body or a split prefix. */
+export async function* validatedIpcFrames(
+  chunks: AsyncIterable<Uint8Array>, options?: ArrowIpcReadLimits, allowFile = false,
+): AsyncGenerator<IpcFrame> {
   const limits = readLimits(options);
   const iterator = chunks[Symbol.asyncIterator]();
   const cursor = new ByteCursor(iterator);
@@ -511,6 +546,7 @@ export async function* validateIpcStream(
       return;
     }
     if (prefix[0] === 65 && prefix[1] === 82 && prefix[2] === 82 && prefix[3] === 79) {
+      if (!allowFile) throw new Error("Expected an Arrow IPC stream, received an Arrow file.");
       const rest = (await cursor.read(4))!;
       const start = new Uint8Array(8);
       start.set(prefix);
@@ -518,7 +554,7 @@ export async function* validateIpcStream(
       const file = await cursor.remaining(start, limits.maxFileBytes);
       validateFile(file, limits);
       complete = true;
-      yield file;
+      yield { kind: "file", file };
       return;
     }
     for (;;) {
@@ -533,7 +569,7 @@ export async function* validateIpcStream(
         length = new DataView(suffix.buffer, suffix.byteOffset, 4).getInt32(0, true);
       }
       if (length === 0) {
-        yield prefix;
+        yield { kind: "end", prefix };
         complete = true;
         return;
       }
@@ -542,9 +578,7 @@ export async function* validateIpcStream(
       const message = validateMessage(header, limits);
       const body = (await cursor.read(message.bodyLength))!;
       validateBody(message, body, limits);
-      yield prefix;
-      yield header;
-      if (body.length) yield body;
+      yield { kind: "message", prefix, header, body, type: message.type };
       const next = await cursor.read(4, true);
       if (!next) {
         complete = true;
@@ -566,4 +600,15 @@ export async function* validateIpcStream(
       await iterator.return();
     }
   }
+}
+
+/** IPC continuation marker, padded metadata length and FlatBuffer header. */
+export function framedHeader(header: Uint8Array): Uint8Array {
+  const length = Math.ceil(header.length / 8) * 8;
+  const bytes = new Uint8Array(8 + length);
+  const view = new DataView(bytes.buffer);
+  view.setInt32(0, -1, true);
+  view.setInt32(4, length, true);
+  bytes.set(header, 8);
+  return bytes;
 }

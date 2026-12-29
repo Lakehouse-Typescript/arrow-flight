@@ -18,4 +18,7 @@
 - Submit queries, prepare statements and retrieve database metadata.
 - Use transactions, updates and cancellation through typed client and server APIs.
 
+- Publish prepared reports by exact SQL text, with schema discovery and single-use tickets.
+- Stream encoded Arrow IPC messages to and from Flight, preserving dictionary updates and nested data.
+
 [Run a local Flight server and client](README.md#run-a-local-flight-server-and-client) · [Client guide](docs/client.md) · [Flight SQL](docs/flight-sql.md)

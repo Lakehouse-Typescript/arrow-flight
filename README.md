@@ -1,6 +1,6 @@
-# Arrow Flight TypeScript — Stream Apache Arrow data with Flight and Flight SQL
+# Arrow Flight TypeScript
 
-Stream Arrow record batches over gRPC in Node.js. Use `arrow-flight` to publish a table, retrieve batches by ticket or build a Flight SQL client and server.
+Serve Apache Arrow tables over gRPC from Node.js. A Flight client can look up a table by path and use the returned tickets to stream record batches. With Flight SQL, clients can also query a database.
 
 Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
@@ -8,7 +8,7 @@ Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-fl
 
 ## Quick start
 
-Install the Flight transport and the Arrow table library for this example.
+Install `arrow-flight` for the client and server, and `arrow-typescript` to build the table they’ll share.
 
 ```sh
 npm install arrow-flight arrow-typescript
@@ -17,8 +17,8 @@ npm install arrow-flight arrow-typescript
 ## Run a local Flight server and client
 
 Save this as `example.mts` and run `node --experimental-strip-types example.mts`.
-The server chooses a free loopback port. The client reads the ID column
-directly from each batch, prints `1` and `2`, then closes the connection.
+The server picks a free local port. In the same process, the client looks up
+`demo/people` and prints the two IDs, `1` and `2`, on separate lines.
 
 ```ts
 import { tableFromArrays } from "arrow-typescript";
@@ -44,11 +44,13 @@ try {
 }
 ```
 
-Each endpoint describes one part of the result. The outer loop visits every
-part once. The inner loop processes one batch at a time, so you can read a
-large result while keeping just the current batch in your application.
+Each endpoint describes part of the result. The outer loop visits every
+endpoint once, and the inner loop reads its batches as they arrive. The
+`finally` block closes both client and server.
 
 ## Flight SQL
+
+Publish [a set of SQL reports](docs/flight-sql.md#publish-a-query) with `flightSqlQueryService`. Each report can be a DataFusion query or another source of Arrow IPC stream bytes. TypeScript and Python clients can read the same result over gRPC.
 
 Use `FlightSqlClient` for queries, prepared statements and transactions. Implement `FlightSqlService` to route commands to your database handlers. See the [Flight SQL guide](docs/flight-sql.md) for both sides of the connection.
 

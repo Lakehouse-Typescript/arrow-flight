@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import {
+  decodeFlightBatches, decodeIpcBatches, flightDataToIpcStream, flightSchemaFromIpc, ipcStreamToFlightData,
+} from "../dist/index.js";
 import { validateFlightMessage, validateIpcStream } from "../dist/flight/ipc-validation.js";
 import { asAsync, collect } from "../support/helpers.mjs";
 
@@ -72,5 +75,46 @@ test("variadic views share the buffer budget with each other and their fixed buf
     const copy = Buffer.from(batch);
     copy.writeBigInt64LE(count, counts + 4);
     assert.throws(() => validateFlightMessage(copy, body), /variadic buffer count/);
+  }
+});
+
+// PyArrow 27.0.0 omits the default 32-bit width on both time32 columns
+// and the default unit on the millisecond columns, including the list child.
+const times = readFileSync(new URL("./fixtures/arrow/time.stream", import.meta.url));
+
+test("reads native time units, nulls and nested clocks from split IPC and Flight batches", async () => {
+  const schema = await flightSchemaFromIpc(times);
+  assert.deepEqual(schema.fields.slice(0, 4).map((field) => field.type.unit), ["s", "ms", "us", "ns"]);
+  assert.deepEqual(schema.fields[4].type.child.type, { kind: "time", unit: "ms" });
+
+  const chunks = [times.subarray(0, 5), times.subarray(5, -9), times.subarray(-9)];
+  const frames = await collect(ipcStreamToFlightData(chunks));
+  for (const input of [decodeIpcBatches(chunks), decodeFlightBatches(frames)]) {
+    const batches = await collect(input);
+    assert.deepEqual(batches.map((batch) => batch.numRows), [2, 2]);
+    assert.deepEqual(batches.flatMap((batch) => batch.toArray()), [
+      { seconds: 0, millis: 1, micros: 0n, nanos: 0n, sessions: [0, 500] },
+      { seconds: null, millis: 86_399_999, micros: 86_399_999_999n, nanos: 86_399_999_999_999n, sessions: [] },
+      { seconds: 86_399, millis: null, micros: 1n, nanos: 1n, sessions: null },
+      { seconds: 5, millis: 0, micros: null, nanos: null, sessions: [86_399_999] },
+    ]);
+  }
+  assert.deepEqual(Buffer.concat(await collect(flightDataToIpcStream(frames))), times);
+});
+
+test("pairs time units with their required physical width, including an omitted width", () => {
+  const headerBytes = times.subarray(8, 8 + times.readUInt32LE(4));
+  const { header, slot, child, element } = slots(headerBytes);
+  const fields = child(header, 1);
+  const seconds = child(element(fields, 0), 3);
+  const micros = child(element(fields, 2), 3);
+  for (const [offset, value, error] of [
+    [slot(seconds, 0), 2, /time width/],
+    [slot(micros, 1), 32, /time width/],
+    [slot(seconds, 0), 4, /time unit/],
+  ]) {
+    const copy = Buffer.from(headerBytes);
+    copy[offset] = value;
+    assert.throws(() => validateFlightMessage(copy, empty), error);
   }
 });
