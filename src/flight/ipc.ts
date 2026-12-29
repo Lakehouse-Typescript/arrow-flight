@@ -8,6 +8,11 @@ import { validateFlightMessage, validateIpcStream, type ArrowIpcReadLimits } fro
 
 export type { ArrowIpcReadLimits } from "./ipc-validation.js";
 
+export interface DecodeFlightBatchesOptions extends ArrowIpcReadLimits {
+  /** Require an Arrow schema even for a result with zero batches. */
+  readonly requireSchema?: boolean;
+}
+
 export interface EncodeFlightBatchesOptions {
   readonly schema?: Schema;
   readonly descriptor?: FlightDescriptor;
@@ -75,12 +80,15 @@ export function flightSchemaToIpc(schema: Schema): Uint8Array {
 export async function* decodeIpcBatches(
   chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   signal?: AbortSignal,
-  limits?: ArrowIpcReadLimits,
+  limits?: DecodeFlightBatchesOptions,
 ): AsyncGenerator<RecordBatch, void, unknown> {
   const input = validateIpcStream(iterateWithSignal(chunks, signal), limits);
   try {
     const first = await input.next();
-    if (first.done) return;
+    if (first.done) {
+      if (limits?.requireSchema) throw new Error("Arrow IPC stream ended without a schema.");
+      return;
+    }
     // The validator yields a complete file or a stream prefix followed by frames.
     if (first.value[0] === 65 && first.value[1] === 82 && first.value.length > 8) {
       const file = openIPCFile(first.value, limits);
@@ -104,7 +112,7 @@ export async function* decodeIpcBatches(
 export async function* decodeFlightBatches(
   messages: AsyncIterable<FlightData> | Iterable<FlightData>,
   signal?: AbortSignal,
-  limits?: ArrowIpcReadLimits,
+  limits?: DecodeFlightBatchesOptions,
 ): AsyncGenerator<RecordBatch, void, unknown> {
   const reader = createIPCMessageReader(limits);
   for await (const { dataHeader, dataBody } of iterateWithSignal(messages, signal)) {
@@ -116,6 +124,7 @@ export async function* decodeFlightBatches(
     const batch = reader.read(dataHeader, dataBody);
     if (batch) yield batch;
   }
+  if (limits?.requireSchema && !reader.schema) throw new Error("Arrow Flight stream ended without a schema.");
 }
 
 export async function flightSchemaFromIpc(

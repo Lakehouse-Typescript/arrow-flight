@@ -14,6 +14,8 @@ test("single-table producers check paths and tickets and serve an empty schema",
     const path = pathDescriptor("demo", "items");
     const info = await client.getFlightInfo(path);
     assert.equal(info.totalRecords, 0n);
+    const [listed] = await Array.fromAsync(client.listFlights());
+    assert.deepEqual(listed, info);
     assert.deepEqual((await client.getSchema(path)).schema, info.schema);
     let rows = 0;
     for await (const batch of client.doGetEndpointBatches(info.endpoint[0])) rows += batch.numRows;

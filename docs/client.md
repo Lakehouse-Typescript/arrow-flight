@@ -101,10 +101,26 @@ size is checked against `maxBodyBytes` before decoding.
 
 `doGetEndpointBatches(endpoint)` tries endpoint locations in order. It supports
 same-connection reuse locations, `grpc://`, `grpc+tcp://`, `grpc+tls://`, and
-`grpc+unix://` locations. HTTP and HTTPS locations are read as Arrow IPC
-streams with `application/vnd.apache.arrow.stream` or
-`application/octet-stream` content types. If an endpoint has no location or
-contains a reuse location, the current connection is used.
+`grpc+unix://` locations. Over HTTP and HTTPS the client prefers streaming
+Arrow IPC (`application/vnd.apache.arrow.stream`). It also accepts
+[Arrow IPC files](https://arrow.apache.org/docs/format/Columnar.html#ipc-file-format)
+(`application/vnd.apache.arrow.file`) and `application/octet-stream`. The
+client buffers files up to 256 MiB to read their footers.
+
+An empty location list selects the current connection. An explicit reuse URI or empty URI selects it at that
+position in the list.
+
+Each location serves the whole result. The client tries the next location
+when a request fails before the first batch, including a response missing
+its Arrow schema or an HTTP 206 partial response. A schema alone is a valid
+zero-row result. After the first batch, the client reports stream errors
+directly so callers receive each batch once. Cancellation stops selection.
+On success, `responseMetadata` collects the selected location's gRPC headers
+once, including for schema-only results.
+
+`doGetBatches` and `doGetEndpointBatches` require a schema. To apply the same
+check when decoding a stream directly, pass `{ requireSchema: true }` as the
+third argument to `decodeFlightBatches` or `decodeIpcBatches`.
 
 Remote locations use their own connection settings. Configure trusted locations
 with `endpointOptions` to supply scoped metadata, TLS credentials, or channel

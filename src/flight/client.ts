@@ -67,13 +67,22 @@ export interface FlightBatchOptions extends FlightCallOptions {
 
 const HTTP_ERROR_BODY_LIMIT = 4096;
 const HTTP_ERROR_BODY_TIMEOUT_MS = 250;
+const ARROW_STREAM = "application/vnd.apache.arrow.stream";
+const ARROW_FILE = "application/vnd.apache.arrow.file";
+const OCTET_STREAM = "application/octet-stream";
+const HTTP_ARROW_ACCEPT = `${ARROW_STREAM}, ${ARROW_FILE};q=0.9, ${OCTET_STREAM};q=0.8`;
+
+// Cleanup may race a disconnected peer. Preserve the original status or decoding error.
+async function cancelBody(body: ReadableStream | ReadableStreamDefaultReader | null): Promise<void> {
+  try { await body?.cancel(); } catch { /* already closed */ }
+}
 
 async function httpErrorBody(response: Response): Promise<string> {
   const reader = response.body?.getReader();
   if (reader === undefined) return "";
   const chunks: Uint8Array[] = [];
   let length = 0;
-  const timeout = setTimeout(() => { void reader.cancel().catch(() => undefined); }, HTTP_ERROR_BODY_TIMEOUT_MS);
+  const timeout = setTimeout(() => { void cancelBody(reader); }, HTTP_ERROR_BODY_TIMEOUT_MS);
   try {
     while (length < HTTP_ERROR_BODY_LIMIT) {
       const { done, value } = await reader.read();
@@ -86,7 +95,7 @@ async function httpErrorBody(response: Response): Promise<string> {
     // The status remains useful when the diagnostic body ends early.
   } finally {
     clearTimeout(timeout);
-    await reader.cancel().catch(() => undefined);
+    await cancelBody(reader);
     reader.releaseLock();
   }
   return new TextDecoder().decode(Buffer.concat(chunks, length));
@@ -324,75 +333,66 @@ export class FlightClient {
   }
 
   doGetBatches(request: Ticket, options: FlightCallOptions = {}): AsyncIterable<RecordBatch> {
-    return decodeFlightBatches(this.doGet(request, options), options.signal);
+    return decodeFlightBatches(this.doGet(request, options), options.signal, { requireSchema: true });
   }
 
   async *doGetEndpointBatches(endpoint: FlightEndpoint, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
-    options.signal?.throwIfAborted();
-    const ticketValue = endpoint.ticket;
-    const locations = endpoint.location ?? [];
-    const reusable = locations.some(({ uri }) => uri === "" || uri.startsWith("arrow-flight-reuse-connection://"));
-    let delivered = false;
-    let lastError: unknown;
-
-    const local = async function* (client: FlightClient): AsyncGenerator<RecordBatch, void, unknown> {
-      if (ticketValue === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
-      for await (const batch of client.doGetBatches(ticketValue, options)) {
-        delivered = true;
-        yield batch;
-      }
-    };
-
-    for (const { uri } of locations) {
+    const locations = endpoint.location?.length ? endpoint.location : [{ uri: "" }];
+    for (const [index, { uri }] of locations.entries()) {
       options.signal?.throwIfAborted();
-      if (uri === "" || uri.startsWith("arrow-flight-reuse-connection://")) continue;
+      const last = index === locations.length - 1;
+      // Keep headers from a failed attempt out of the selected replica's response.
+      const pending = !last && options.responseMetadata ? new Metadata() : undefined;
+      const attempt = pending ? { ...options, responseMetadata: pending } : options;
+      let delivered = false;
       try {
-        const endpointOptions = await awaitWithSignal(this.clientOptions.endpointOptions?.(uri, options) ?? {}, options.signal);
-        if (/^https?:\/\//i.test(uri)) {
-          for await (const batch of this.httpEndpointBatches(uri, options, endpointOptions.metadata)) {
-            delivered = true;
-            yield batch;
-          }
-          return;
+        for await (const batch of this.locationBatches(uri, endpoint.ticket, attempt)) {
+          if (!delivered && pending) options.responseMetadata!.merge(pending);
+          delivered = true;
+          yield batch;
         }
-
-        const { target, tls } = grpcLocation(uri);
-        const remote = new FlightClient(target, {
-          ...endpointOptions,
-          tls: endpointOptions.tls ?? tls,
-        });
-        try {
-          const { metadata: _metadata, callOptions, ...remaining } = options;
-          const { credentials: _credentials, ...safeCallOptions } = callOptions ?? {};
-          if (ticketValue === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
-          for await (const batch of remote.doGetBatches(ticketValue, {
-            ...remaining,
-            ...(callOptions === undefined ? {} : { callOptions: safeCallOptions }),
-          })) {
-            delivered = true;
-            yield batch;
-          }
-          return;
-        } finally {
-          remote.close();
-        }
+        if (!delivered && pending) options.responseMetadata!.merge(pending);
+        return;
       } catch (error) {
         options.signal?.throwIfAborted();
-        lastError = error;
-        if (delivered) throw error;
+        // Each location serves the whole result. A retry after delivery would replay rows.
+        if (delivered || last) throw error;
       }
     }
+  }
 
-    if (reusable || locations.length === 0) {
-      yield* local(this);
+  private async *locationBatches(uri: string, request: Ticket | undefined, options: FlightCallOptions): AsyncGenerator<RecordBatch, void, unknown> {
+    if (uri === "" || uri.startsWith("arrow-flight-reuse-connection://")) {
+      if (request === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
+      yield* this.doGetBatches(request, options);
       return;
     }
-    if (lastError !== undefined) throw lastError;
-    throw new Error("Flight endpoint does not contain a supported location.");
+    const endpointOptions = await awaitWithSignal(this.clientOptions.endpointOptions?.(uri, options) ?? {}, options.signal);
+    if (/^https?:\/\//i.test(uri)) {
+      yield* this.httpEndpointBatches(uri, options, endpointOptions.metadata);
+      return;
+    }
+
+    const { target, tls } = grpcLocation(uri);
+    if (request === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
+    const remote = new FlightClient(target, {
+      ...endpointOptions,
+      tls: endpointOptions.tls ?? tls,
+    });
+    try {
+      const { metadata: _metadata, callOptions, ...remaining } = options;
+      const { credentials: _credentials, ...safeCallOptions } = callOptions ?? {};
+      yield* remote.doGetBatches(request, {
+        ...remaining,
+        ...(callOptions === undefined ? {} : { callOptions: safeCallOptions }),
+      });
+    } finally {
+      remote.close();
+    }
   }
 
   private async *httpEndpointBatches(uri: string, options: FlightCallOptions, metadata?: Metadata): AsyncGenerator<RecordBatch, void, unknown> {
-    const headers = new Headers({ accept: "application/vnd.apache.arrow.stream, application/octet-stream;q=0.9" });
+    const headers = new Headers({ accept: HTTP_ARROW_ACCEPT });
     for (const [key, rawValue] of Object.entries(metadata?.getMap() ?? {})) {
       headers.set(key, Buffer.isBuffer(rawValue) ? rawValue.toString("base64") : rawValue);
     }
@@ -405,9 +405,14 @@ export class FlightClient {
       const body = await httpErrorBody(response);
       throw new Error(`Flight HTTP endpoint returned ${response.status} ${response.statusText}${body ? `: ${body}` : ""}`);
     }
+    // This GET requests the entire stream. A byte range can end at a valid batch boundary.
+    if (response.status === 206) {
+      await cancelBody(response.body);
+      throw new Error("Flight HTTP endpoint returned 206 Partial Content for a full stream.");
+    }
     const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-    if (contentType !== undefined && contentType !== "application/vnd.apache.arrow.stream" && contentType !== "application/octet-stream") {
-      await response.body?.cancel().catch(() => undefined);
+    if (contentType !== undefined && ![ARROW_STREAM, ARROW_FILE, OCTET_STREAM].includes(contentType)) {
+      await cancelBody(response.body);
       throw new Error(`Flight HTTP endpoint returned unsupported content type ${contentType}.`);
     }
     if (response.body === null) throw new Error("Flight HTTP endpoint returned an empty response body.");
@@ -421,11 +426,11 @@ export class FlightClient {
       }
     };
     try {
-      yield* decodeIpcBatches(chunks(), options.signal);
+      yield* decodeIpcBatches(chunks(), options.signal, { requireSchema: true });
       // The IPC end marker can arrive before the HTTP response finishes.
       while (!(await reader.read()).done) options.signal?.throwIfAborted();
     } finally {
-      if (options.signal?.aborted !== true) await reader.cancel().catch(() => undefined);
+      if (options.signal?.aborted !== true) await cancelBody(reader);
       reader.releaseLock();
     }
   }
