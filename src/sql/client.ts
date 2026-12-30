@@ -1,5 +1,5 @@
 import { Table, type RecordBatch, type Schema } from "arrow-typescript";
-import type { FlightBatchOptions, FlightCallOptions } from "../flight/client.js";
+import type { FlightBatchOptions, FlightBatchReadOptions, FlightCallOptions } from "../flight/client.js";
 import { FlightClient, commandDescriptor } from "../flight/client.js";
 import { decodeAny, encodeAny, anyTypeName } from "../protocol/any.js";
 import {
@@ -25,6 +25,9 @@ import {
 } from "../generated/Flight_pb.js";
 import * as sql from "../generated/FlightSql_pb.js";
 import { flightSchemaFromIpc } from "../flight/ipc.js";
+import { openQueryStream, type FlightSqlQueryStream } from "./query-stream.js";
+
+export type { FlightSqlQueryStream } from "./query-stream.js";
 
 type MessageCodec<T> = {
   encode(value: T): Uint8Array;
@@ -163,7 +166,7 @@ export class FlightSqlClient {
     return flightSchemaFromIpc(result.schema, options.ipcLimits);
   }
 
-  async *queryBatches(info: FlightInfo, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
+  async *queryBatches(info: FlightInfo, options: FlightBatchReadOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
     for (const endpoint of info.endpoint) {
       for await (const batch of this.flight.doGetEndpointBatches(endpoint, options)) yield batch;
     }
@@ -192,12 +195,18 @@ export class FlightSqlClient {
     yield* this.queryBatches(info, options);
   }
 
+  /** Discover a typed result immediately and fetch its batches on demand. */
+  queryStream(query: string, transactionId?: Uint8Array, options: FlightCallOptions = {}): Promise<FlightSqlQueryStream> {
+    return openQueryStream(this, query, transactionId, options);
+  }
+
   /** Collect every endpoint into one typed table, including schema-only results. */
   async queryTable(query: string, transactionId?: Uint8Array, options: FlightCallOptions = {}): Promise<Table> {
     const info = await this.execute(query, transactionId, options);
     const schema = info.schema.byteLength ? await flightSchemaFromIpc(info.schema, options.ipcLimits) : undefined;
     const batches: RecordBatch[] = [];
-    for await (const batch of this.queryBatches(info, options)) { batches.push(batch); }
+    const read = schema ? { ...options, expectedSchema: schema } : options;
+    for await (const batch of this.queryBatches(info, read)) { batches.push(batch); }
     options.signal?.throwIfAborted();
     const layout = schema ?? batches[0]?.schema ?? await this.getQuerySchema(query, transactionId, options);
     return new Table(layout, batches);

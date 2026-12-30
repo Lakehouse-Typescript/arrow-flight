@@ -50,7 +50,7 @@ endpoint once, and the inner loop reads its batches as they arrive. The
 
 ## Flight SQL
 
-Publish [a set of SQL reports](docs/flight-sql.md#publish-a-query) with `flightSqlQueryService`. Each report can be a DataFusion query or another source of Arrow IPC stream bytes. TypeScript and Python clients can read the same result over gRPC.
+Publish [a set of SQL reports](docs/flight-sql.md#publish-a-query) with `flightSqlQueryService`. Register a DataFusion query, an [ADBC report](docs/flight-sql.md#stream-an-adbc-report), or another source of Arrow batches or IPC bytes. TypeScript and Python clients can read the same result over gRPC.
 
 Use `FlightSqlClient` for queries, prepared statements and transactions. Implement `FlightSqlService` to route commands to your database handlers. See the [Flight SQL guide](docs/flight-sql.md) for both sides of the connection.
 

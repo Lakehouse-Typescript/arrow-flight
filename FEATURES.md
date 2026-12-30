@@ -17,8 +17,9 @@
 
 - Submit queries, prepare statements and retrieve database metadata.
 - Use transactions, updates and cancellation through typed client and server APIs.
+- Read the schema before the first batch with `queryStream()` and pass the reader directly to ADBC ingestion.
 - Collect all report endpoints in one Arrow table with `queryTable()`, including typed empty results.
-- Publish prepared reports by exact SQL text, with schema discovery and single-use tickets.
+- Publish IPC sources, ADBC statements and repeatable reports by exact SQL text with schema discovery and single-use tickets.
 - Reuse buffered query results within a shared byte budget and cancel pending tickets early.
 - Forward encoded Arrow IPC files and streams with `ipcToFlightData()`, preserving dictionary updates and nested data.
 

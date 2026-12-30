@@ -69,3 +69,19 @@ test("compressed IPC files and streams check expanded sizes across dictionary an
     }
   }
 });
+
+test("gRPC Buffer slices expose Arrow binary values with Uint8Array copy semantics", async () => {
+  const input = tableFromArrays({ blob: [Uint8Array.of(0, 255), null] });
+  const frames = await collect(encodeFlightBatches(input.batches));
+  const body = frames.at(-1).dataBody;
+  const wire = Buffer.alloc(body.byteLength + 16, 42);
+  wire.set(body, 8);
+  frames.at(-1).dataBody = wire.subarray(8, -8);
+  const [batch] = await collect(decodeFlightBatches(frames));
+  const value = batch.getChild("blob").get(0);
+  const copy = value.slice();
+  copy[0] = 55;
+  assert.deepEqual(value, Uint8Array.of(0, 255));
+  assert.equal(value.buffer, wire.buffer);
+  assert.equal(batch.getChild("blob").get(1), null);
+});

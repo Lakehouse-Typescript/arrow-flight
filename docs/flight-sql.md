@@ -7,8 +7,8 @@ actions. The server side uses `FlightSqlService` and the
 ## Publish a query
 
 `flightSqlQueryService` publishes a fixed set of reports. Each key is the exact
-SQL text a client can request. Each value supplies a fresh Arrow IPC stream
-or file through `arrowStream({ signal })`. Return a byte array, a synchronous or
+SQL text a client can request. Register a [batch reader](#stream-an-adbc-report)
+or an IPC source. An IPC source supplies a fresh Arrow stream or file through `arrowStream({ signal })`. Return a byte array, a synchronous or
 asynchronous iterable of chunks, or a promise for one of these. A DataFusion
 query or DataFrame already implements this interface.
 
@@ -39,7 +39,7 @@ distinct SQL aliases so each field has its own name in a TypeScript row.
 The [Parquet walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/arrow-flight.md)
 also verifies a Python ADBC client.
 
-Schema requests read a stream through its first message and close it. For a
+For IPC reports, schema requests read a stream through its first message and close it. For a
 file they read the complete file to validate its footer and indexed blocks.
 `GetFlightInfo` issues a single-use ticket. By default, `DoGet` opens a fresh
 source, checks that the encoded schema matches and forwards its messages.
@@ -53,6 +53,55 @@ argument. A ticket is valid until its first read, cancellation or expiry.
 Request fresh flight information for a replay. The underlying `FlightSqlService`
 supports custom handlers for parameters, updates, transactions and catalog
 requests.
+
+### Stream an ADBC report
+
+With current builds of [adbc-typescript](https://github.com/Lakehouse-Typescript/adbc-typescript)
+and `arrow-flight`, register `db.report(query)` directly. Each schema request
+and active reader gets its own session. This example uses an existing SQLite
+file with an `orders` table and a separate in-memory destination.
+
+```ts
+import { openDatabase } from 'adbc-typescript'
+import { sqlite } from 'adbc-typescript/sqlite'
+import { FlightClient, FlightServer, FlightSqlClient, flightSqlQueryService } from 'arrow-flight'
+
+await using db = await openDatabase(sqlite({ filename: 'orders.db', readOnly: true }))
+await using target = await openDatabase(sqlite())
+const query = 'SELECT id FROM orders ORDER BY id'
+const service = flightSqlQueryService(new Map([[query, db.report(query)]]))
+const server = new FlightServer(service)
+const port = await server.start('127.0.0.1:0')
+const flight = new FlightClient(`127.0.0.1:${port}`)
+try {
+  const sql = new FlightSqlClient(flight)
+  await using rows = await sql.queryStream(query)
+  const destination = await target.connect()
+  console.log(rows.schema, await destination.ingest('orders_copy', rows))
+} finally {
+  flight.close()
+  await server.close()
+}
+```
+
+A `FlightSqlBatchQuery` exposes `schema({ signal })` for discovery and
+`queryStream({ signal })` for retrieval. The latter returns an async iterable
+of record batches with `schema` and an idempotent `close()`. An ADBC statement
+also fits this interface when serving one reader at a time on its connection.
+The service calls only `schema` during discovery. It opens the reader on
+`DoGet`, checks the layout before pulling batches, and closes the reader on
+completion, cancellation or error.
+
+SQLite knows the types of declared columns even for zero rows. For a computed
+column, provide the result type up front, for example
+`db.report('SELECT count(*) AS n FROM orders', { schema: schema([field('n', 'int64')]) })`
+using `field` and `schema` from `arrow-typescript`.
+
+The client's `queryStream()` returns a single-use reader with its schema
+from `FlightInfo` or `GetSchema`. Each endpoint, including one with zero
+batches, must match that schema. The first pull starts retrieval. Use
+`await using` or call `close()` in a `finally` block so an unread result
+can release its ticket through `CancelFlightInfo`.
 
 ### Reuse a buffered report
 
@@ -70,7 +119,7 @@ Use a repeatable source for consistent values in both paths. A standalone
 
 A read releases the reservation when it takes the ticket. Active reads and
 the producer's own buffers use separate memory. Expired tickets release their
-copies automatically. With a positive budget, clients can also call
+copies automatically. With any budget, clients can also call
 `await sql.cancelFlightInfo(info)` to release a pending ticket early.
 
 ### Connect an IPC consumer

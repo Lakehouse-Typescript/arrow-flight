@@ -11,6 +11,9 @@ import { awaitWithSignal } from "../../flight/async.js";
 import { ipcToFlightData, type FlightIpcSource } from "../../flight/ipc-stream.js";
 import { framedHeader, type ArrowIpcReadLimits } from "../../flight/ipc-validation.js";
 import { FlightSqlService, type FlightSqlCommand } from "./index.js";
+import { batchQueryMessages, batchQuerySchema, type FlightSqlBatchQuery } from "./batch-query.js";
+
+export type { FlightSqlBatchQuery, FlightSqlBatchReader } from "./batch-query.js";
 
 /** A repeatable IPC source, such as a DataFusion DataFrame or Query. */
 export interface FlightSqlQuery {
@@ -27,9 +30,12 @@ export interface FlightSqlQueryOptions {
   readonly limits?: ArrowIpcReadLimits;
 }
 
+/** A registered SQL query can supply encoded IPC or a typed record batch reader. */
+export type FlightSqlReport = FlightSqlQuery | FlightSqlBatchQuery;
+
 type PendingResult = { expires: number } & (
   | { snapshot: Uint8Array }
-  | { query: FlightSqlQuery; fingerprint: string }
+  | { query: FlightSqlReport; fingerprint: string }
 );
 
 // Reopened sources need only a fixed-size comparison value, even for very wide schemas.
@@ -46,7 +52,7 @@ function failure(code: status, message: string) {
  * one complete byte result within the service budget. Streams reopen on read.
  */
 export function flightSqlQueryService(
-  queries: ReadonlyMap<string, FlightSqlQuery>,
+  queries: ReadonlyMap<string, FlightSqlReport>,
   { ticketTtlMs = 60_000, maxPendingTickets = 256, maxPendingResultBytes = 0, limits }: FlightSqlQueryOptions = {},
 ): FlightSqlService {
   const reports = new Map(queries);
@@ -124,8 +130,11 @@ export function flightSqlQueryService(
   return new FlightSqlService({
     async getSchema({ signal }, command) {
       signal.throwIfAborted();
-      const source = await awaitWithSignal(lookup(command).arrowStream({ signal }), signal);
-      return SchemaResult.create({ schema: await describe(source, signal) });
+      const query = lookup(command);
+      const schema = "arrowStream" in query
+        ? await describe(await awaitWithSignal(query.arrowStream({ signal }), signal), signal)
+        : await batchQuerySchema(query, signal, limits);
+      return SchemaResult.create({ schema });
     },
     async getFlightInfo({ signal }, command) {
       signal.throwIfAborted();
@@ -137,15 +146,20 @@ export function flightSqlQueryService(
       let snapshot: Uint8Array | undefined;
       try {
         const query = lookup(command);
-        const opened = query.arrowStream({ signal });
-        const source = opened instanceof Uint8Array ? opened : await awaitWithSignal(opened, signal);
-        signal.throwIfAborted();
-        if (source instanceof Uint8Array && source.byteLength > 0 && source.byteLength <= maxPendingResultBytes - pendingBytes) {
-          // Reserve before awaiting validation. A Buffer slice can alias a much larger allocation.
-          snapshot = new Uint8Array(source);
-          pendingBytes += snapshot.byteLength;
+        let schema: Uint8Array;
+        if ("arrowStream" in query) {
+          const opened = query.arrowStream({ signal });
+          const source = opened instanceof Uint8Array ? opened : await awaitWithSignal(opened, signal);
+          signal.throwIfAborted();
+          if (source instanceof Uint8Array && source.byteLength > 0 && source.byteLength <= maxPendingResultBytes - pendingBytes) {
+            // Reserve before awaiting validation. A Buffer slice can alias a much larger allocation.
+            snapshot = new Uint8Array(source);
+            pendingBytes += snapshot.byteLength;
+          }
+          schema = await describe(snapshot ?? source, signal);
+        } else {
+          schema = await batchQuerySchema(query, signal, limits);
         }
-        const schema = await describe(snapshot ?? source, signal);
         signal.throwIfAborted();
         const bytes = encodeAny("arrow.flight.protocol.sql.TicketStatementQuery",
           TicketStatementQuery.encode({ statementHandle: Buffer.from(randomUUID()) }));
@@ -171,9 +185,11 @@ export function flightSqlQueryService(
         yield* messages(result.snapshot, signal);
         return;
       }
-      const source = await awaitWithSignal(result.query.arrowStream({ signal }), signal);
+      const output = "arrowStream" in result.query
+        ? messages(await awaitWithSignal(result.query.arrowStream({ signal }), signal), signal)
+        : batchQueryMessages(result.query, signal, limits);
       let first = true;
-      for await (const message of messages(source, signal)) {
+      for await (const message of output) {
         if (first && result.fingerprint !== fingerprint(framedHeader(message.dataHeader))) {
           throw failure(status.FAILED_PRECONDITION, "The query schema changed after discovery.");
         }
@@ -181,7 +197,7 @@ export function flightSqlQueryService(
         yield message;
       }
     },
-  }, maxPendingResultBytes === 0 ? {} : {
+  }, {
     listActions() {
       return [ActionType.create({ type: "CancelFlightInfo", description: "Release a pending report ticket." })];
     },

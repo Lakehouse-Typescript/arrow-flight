@@ -1,16 +1,18 @@
 import {
   createIPCMessageReader, createIPCMessageWriter, DictionaryVector, openIPCFile,
-  readIPCStream, RecordBatch, schemaEquals, type Schema,
+  RecordBatch, schemaEquals, type Schema,
 } from "arrow-typescript";
 import { FlightData, type FlightDescriptor } from "../generated/Flight_pb.js";
 import { iterateWithSignal } from "./async.js";
-import { framedHeader, validateFlightMessage, validateIpcStream, type ArrowIpcReadLimits } from "./ipc-validation.js";
+import { framedHeader, validateFlightMessage, validatedIpcFrames, validateIpcStream, type ArrowIpcReadLimits } from "./ipc-validation.js";
 
 export type { ArrowIpcReadLimits } from "./ipc-validation.js";
 
 export interface DecodeFlightBatchesOptions extends ArrowIpcReadLimits {
   /** Require an Arrow schema even for a result with zero batches. */
   readonly requireSchema?: boolean;
+  /** Match the advertised schema before accepting even an empty endpoint. */
+  readonly expectedSchema?: Schema;
 }
 
 export interface EncodeFlightBatchesOptions {
@@ -72,35 +74,35 @@ export function flightSchemaToIpc(schema: Schema): Uint8Array {
   return framedHeader(header);
 }
 
+function checkSchema(actual: Schema | undefined, expected?: Schema) {
+  if (expected && !schemaEquals(actual, expected)) {
+    throw new Error("Arrow result schema differs from the advertised schema.");
+  }
+}
+
 export async function* decodeIpcBatches(
   chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
   signal?: AbortSignal,
   limits?: DecodeFlightBatchesOptions,
 ): AsyncGenerator<RecordBatch, void, unknown> {
-  const input = validateIpcStream(iterateWithSignal(chunks, signal), limits);
-  try {
-    const first = await input.next();
-    if (first.done) {
-      if (limits?.requireSchema) throw new Error("Arrow IPC stream ended without a schema.");
-      return;
-    }
-    // The validator yields a complete file or a stream prefix followed by frames.
-    if (first.value[0] === 65 && first.value[1] === 82 && first.value.length > 8) {
-      const file = openIPCFile(first.value, limits);
+  const reader = createIPCMessageReader(limits);
+  for await (const frame of validatedIpcFrames(iterateWithSignal(chunks, signal), limits, "file")) {
+    if (frame.kind === "file") {
+      const file = openIPCFile(frame.file, limits);
+      checkSchema(file.schema, limits?.expectedSchema);
       for (let i = 0; i < file.numRecordBatches; i++) {
         signal?.throwIfAborted();
         yield file.readBatch(i);
       }
       return;
     }
-    const prefix = first.value;
-    async function* stream() {
-      yield prefix;
-      yield* input;
-    }
-    for await (const batch of readIPCStream(stream(), limits)) yield batch;
-  } finally {
-    await input.return(undefined);
+    if (frame.kind === "end") { break; }
+    const batch = reader.read(frame.header, frame.body);
+    if (frame.type === 1) { checkSchema(reader.schema, limits?.expectedSchema); }
+    if (batch) { yield batch; }
+  }
+  if ((limits?.requireSchema || limits?.expectedSchema) && !reader.schema) {
+    throw new Error("Arrow IPC stream ended without a schema.");
   }
 }
 
@@ -115,11 +117,18 @@ export async function* decodeFlightBatches(
       if (dataBody.length) throw new Error("Arrow Flight data body requires a message header.");
       continue;
     }
-    validateFlightMessage(dataHeader, dataBody, limits);
-    const batch = reader.read(dataHeader, dataBody);
-    if (batch) yield batch;
+    const type = validateFlightMessage(dataHeader, dataBody, limits);
+    // Buffer.slice aliases the wire bytes. Keep Arrow's Uint8Array.slice copy semantics.
+    const body = Buffer.isBuffer(dataBody)
+      ? new Uint8Array(dataBody.buffer, dataBody.byteOffset, dataBody.byteLength)
+      : dataBody;
+    const batch = reader.read(dataHeader, body);
+    if (type === 1) { checkSchema(reader.schema, limits?.expectedSchema); }
+    if (batch) { yield batch; }
   }
-  if (limits?.requireSchema && !reader.schema) throw new Error("Arrow Flight stream ended without a schema.");
+  if ((limits?.requireSchema || limits?.expectedSchema) && !reader.schema) {
+    throw new Error("Arrow Flight stream ended without a schema.");
+  }
 }
 
 export async function flightSchemaFromIpc(

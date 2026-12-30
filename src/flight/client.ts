@@ -61,6 +61,11 @@ export interface FlightCallOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface FlightBatchReadOptions extends FlightCallOptions {
+  /** Require every endpoint to return this Arrow schema, including empty endpoints. */
+  readonly expectedSchema?: Schema;
+}
+
 export interface FlightBatchOptions extends FlightCallOptions {
   readonly schema?: Schema;
   /** Descriptor for the first DoExchange message. */
@@ -334,11 +339,13 @@ export class FlightClient {
     return this.stream(this.grpc.doGet(request, this.metadata(options), options.callOptions), options);
   }
 
-  doGetBatches(request: Ticket, options: FlightCallOptions = {}): AsyncIterable<RecordBatch> {
-    return decodeFlightBatches(this.doGet(request, options), options.signal, { ...options.ipcLimits, requireSchema: true });
+  doGetBatches(request: Ticket, options: FlightBatchReadOptions = {}): AsyncIterable<RecordBatch> {
+    return decodeFlightBatches(this.doGet(request, options), options.signal, {
+      ...options.ipcLimits, requireSchema: true, ...(options.expectedSchema && { expectedSchema: options.expectedSchema }),
+    });
   }
 
-  async *doGetEndpointBatches(endpoint: FlightEndpoint, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
+  async *doGetEndpointBatches(endpoint: FlightEndpoint, options: FlightBatchReadOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
     const locations = endpoint.location?.length ? endpoint.location : [{ uri: "" }];
     for (const [index, { uri }] of locations.entries()) {
       options.signal?.throwIfAborted();
@@ -363,7 +370,7 @@ export class FlightClient {
     }
   }
 
-  private async *locationBatches(uri: string, request: Ticket | undefined, options: FlightCallOptions): AsyncGenerator<RecordBatch, void, unknown> {
+  private async *locationBatches(uri: string, request: Ticket | undefined, options: FlightBatchReadOptions): AsyncGenerator<RecordBatch, void, unknown> {
     if (uri === "" || uri.startsWith("arrow-flight-reuse-connection://")) {
       if (request === undefined) throw new Error("Flight endpoint has no ticket for gRPC DoGet.");
       yield* this.doGetBatches(request, options);
@@ -393,7 +400,7 @@ export class FlightClient {
     }
   }
 
-  private async *httpEndpointBatches(uri: string, options: FlightCallOptions, metadata?: Metadata): AsyncGenerator<RecordBatch, void, unknown> {
+  private async *httpEndpointBatches(uri: string, options: FlightBatchReadOptions, metadata?: Metadata): AsyncGenerator<RecordBatch, void, unknown> {
     const headers = new Headers({ accept: HTTP_ARROW_ACCEPT });
     for (const [key, rawValue] of Object.entries(metadata?.getMap() ?? {})) {
       headers.set(key, Buffer.isBuffer(rawValue) ? rawValue.toString("base64") : rawValue);
@@ -428,7 +435,9 @@ export class FlightClient {
       }
     };
     try {
-      yield* decodeIpcBatches(chunks(), options.signal, { ...options.ipcLimits, requireSchema: true });
+      yield* decodeIpcBatches(chunks(), options.signal, {
+        ...options.ipcLimits, requireSchema: true, ...(options.expectedSchema && { expectedSchema: options.expectedSchema }),
+      });
       // The IPC end marker can arrive before the HTTP response finishes.
       while (!(await reader.read()).done) options.signal?.throwIfAborted();
     } finally {
