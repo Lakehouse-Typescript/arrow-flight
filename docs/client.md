@@ -102,6 +102,11 @@ and the second argument to `flightSchemaFromIpc`. Compressed messages require
 `allowCompressed: true` and a trusted Arrow compression codec. The expanded
 size is checked against `maxBodyBytes` before decoding.
 
+For a single request, pass `{ ipcLimits: { allowCompressed: true } }` to
+`doGetBatches`, `doGetEndpointBatches`, or `doExchangeBatches`. Flight SQL
+accepts `ipcLimits` in the call options for schema and result reads. Each
+endpoint applies the same limits across HTTP and gRPC locations.
+
 ## Endpoint locations
 
 `doGetEndpointBatches(endpoint)` tries endpoint locations in order. It supports

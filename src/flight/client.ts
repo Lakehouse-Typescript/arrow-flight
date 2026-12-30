@@ -31,7 +31,7 @@ import {
   Ticket,
 } from "../generated/Flight_pb.js";
 import { FlightError } from "../errors.js";
-import { decodeFlightBatches, decodeIpcBatches, encodeFlightBatches } from "./ipc.js";
+import { decodeFlightBatches, decodeIpcBatches, encodeFlightBatches, type ArrowIpcReadLimits } from "./ipc.js";
 import { FlightGrpcClient } from "./grpc-client.js";
 import { DEFAULT_MAX_GRPC_MESSAGE_LENGTH } from "./codec.js";
 import { awaitWithSignal, iterateWithSignal } from "./async.js";
@@ -56,6 +56,8 @@ export interface FlightCallOptions {
   /** Receives the initial gRPC response metadata for this call. */
   readonly responseMetadata?: Metadata;
   readonly callOptions?: CallOptions;
+  /** Limits used when decoding this call's Arrow schema and result batches. */
+  readonly ipcLimits?: ArrowIpcReadLimits;
   readonly signal?: AbortSignal;
 }
 
@@ -333,7 +335,7 @@ export class FlightClient {
   }
 
   doGetBatches(request: Ticket, options: FlightCallOptions = {}): AsyncIterable<RecordBatch> {
-    return decodeFlightBatches(this.doGet(request, options), options.signal, { requireSchema: true });
+    return decodeFlightBatches(this.doGet(request, options), options.signal, { ...options.ipcLimits, requireSchema: true });
   }
 
   async *doGetEndpointBatches(endpoint: FlightEndpoint, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
@@ -426,7 +428,7 @@ export class FlightClient {
       }
     };
     try {
-      yield* decodeIpcBatches(chunks(), options.signal, { requireSchema: true });
+      yield* decodeIpcBatches(chunks(), options.signal, { ...options.ipcLimits, requireSchema: true });
       // The IPC end marker can arrive before the HTTP response finishes.
       while (!(await reader.read()).done) options.signal?.throwIfAborted();
     } finally {
@@ -465,7 +467,7 @@ export class FlightClient {
       signal,
       ...(options.schema === undefined ? {} : { schema: options.schema }),
       ...(options.descriptor === undefined ? {} : { descriptor: options.descriptor }),
-    }), (signal) => decodeFlightBatches(stream, signal), options.signal);
+    }), (signal) => decodeFlightBatches(stream, signal, options.ipcLimits), options.signal);
   }
 
   doAction(action: Action, options: FlightCallOptions = {}): AsyncIterable<Result> {

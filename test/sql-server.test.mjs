@@ -390,3 +390,16 @@ describe("Flight SQL response encoders", () => {
   });
 });
 
+
+it("returns the original SQL descriptor when a handler supplies only the result", async () => {
+  const descriptor = commandDescriptor("CommandStatementQuery");
+  const shared = FlightInfo.create({ schema: bytes(1), totalRecords: 12n });
+  const service = new FlightSqlService({ getFlightInfo() { return shared; } });
+  const info = await service.getFlightInfo({}, descriptor);
+  assert.deepEqual(info.flightDescriptor, descriptor);
+  assert.equal(info.totalRecords, 12n);
+  assert.equal(shared.flightDescriptor, undefined);
+  const explicit = FlightInfo.create({ flightDescriptor: commandDescriptor("CommandGetTables") });
+  const other = new FlightSqlService({ getFlightInfo() { return explicit; } });
+  assert.equal(await other.getFlightInfo({}, descriptor), explicit);
+});

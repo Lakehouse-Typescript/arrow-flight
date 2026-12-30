@@ -5,7 +5,7 @@ import { Metadata } from "@grpc/grpc-js";
 import { Table, tableToIPC } from "arrow-typescript";
 import { FlightClient, FlightData, FlightEndpoint, FlightServer, encodeFlightBatches,
   flightSchemaToIpc, ticket } from "../dist/index.js";
-import { collect, sampleBatches, sampleIpc, sampleSchema } from "../support/helpers.mjs";
+import { collect, sampleBatches, sampleIpc, sampleSchema, sampleTable } from "../support/helpers.mjs";
 
 const reuse = "arrow-flight-reuse-connection://?";
 const endpoint = (...uris) => FlightEndpoint.create({
@@ -159,4 +159,21 @@ test("after the first local batch, a stream error reaches the caller exactly onc
   assert.equal((await stream.next()).value.numRows, 2);
   await assert.rejects(stream.next(), /lost stream/);
   assert.equal(replicas, 0);
+});
+
+test("passes Arrow IPC limits to HTTP file endpoints for each call", async (t) => {
+  const data = tableToIPC(sampleTable, "file", { compression: "lz4" });
+  const http = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/vnd.apache.arrow.file");
+    response.end(data);
+  });
+  await new Promise((resolve) => http.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => http.close(resolve)));
+  const client = connect(t, "127.0.0.1:1");
+  const target = endpoint("http://127.0.0.1:" + http.address().port);
+  const read = (ipcLimits) => collect(client.doGetEndpointBatches(target, { ipcLimits }));
+  await assert.rejects(read({}), /compression is disabled/);
+  await assert.rejects(read({ allowCompressed: true, maxRows: 1 }), /row count/);
+  const [batch] = await read({ allowCompressed: true });
+  assert.deepEqual(batch.toArray(), sampleTable.toArray());
 });

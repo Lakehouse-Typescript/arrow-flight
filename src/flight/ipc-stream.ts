@@ -22,14 +22,28 @@ function checkSchema(type: number, started: boolean): void {
  * Send an Arrow IPC stream as Flight messages. Chunks may split or combine
  * frames. Dictionary updates and record batches keep their encoded buffers.
  */
-export async function* ipcStreamToFlightData(
-  chunks: Uint8Array | AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
-  options: IpcStreamToFlightOptions = {},
+export function ipcStreamToFlightData(
+  chunks: FlightIpcSource, options: IpcStreamToFlightOptions = {},
+): AsyncGenerator<FlightData, void, unknown> {
+  return flightMessages(chunks, options, "reject");
+}
+
+export type FlightIpcSource = Uint8Array | AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+
+/** Forward an IPC stream as it arrives, or validate a complete IPC file and forward its indexed messages. */
+export function ipcToFlightData(
+  chunks: FlightIpcSource, options: IpcStreamToFlightOptions = {},
+): AsyncGenerator<FlightData, void, unknown> {
+  return flightMessages(chunks, options, "messages");
+}
+
+async function* flightMessages(
+  chunks: FlightIpcSource, options: IpcStreamToFlightOptions, fileMode: "reject" | "messages",
 ): AsyncGenerator<FlightData, void, unknown> {
   options.signal?.throwIfAborted();
   const source = iterateWithSignal(chunks instanceof Uint8Array ? [chunks] : chunks, options.signal);
   let started = false;
-  for await (const frame of validatedIpcFrames(source, options.limits)) {
+  for await (const frame of validatedIpcFrames(source, options.limits, fileMode)) {
     options.signal?.throwIfAborted();
     if (frame.kind !== "message") break;
     checkSchema(frame.type, started);

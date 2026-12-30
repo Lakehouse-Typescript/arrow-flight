@@ -400,7 +400,15 @@ export function validateFlightMessage(
   return message.type;
 }
 
-function validateFile(file: Uint8Array, limits: Limits): void {
+interface FileBlock {
+  readonly start: number;
+  readonly header: number;
+  readonly body: number;
+  readonly end: number;
+  readonly type: number;
+}
+
+function validateFile(file: Uint8Array, limits: Limits) {
   if (file.length < 18) invalid("file length");
   const magic = [65, 82, 82, 79, 87, 49];
   if (!magic.every((byte, i) => file[i] === byte && file[file.length - 6 + i] === byte)) {
@@ -417,7 +425,7 @@ function validateFile(file: Uint8Array, limits: Limits): void {
   const budget: ValidationBudget = { limits, fields: 0, metadataEntries: 0, stringBytes: 0 };
   validateSchema(footer.table(1, true)!, budget);
   validateMetadata(footer, 4, budget);
-  const blocks: Array<{ start: number; end: number }> = [];
+  const blocks: FileBlock[] = [];
   for (const [index, type] of [[2, 2], [3, 3]] as const) {
     const vector = footer.vector(index, 24, limits.maxBuffers);
     for (let i = 0; i < vector.length; i++) {
@@ -438,12 +446,34 @@ function validateFile(file: Uint8Array, limits: Limits): void {
       const bodyOffset = offset + prefix + length;
       if (bodyOffset !== offset + metadataLength) invalid("file block alignment");
       validateBody(message, file.subarray(bodyOffset, bodyOffset + bodyLength), limits);
-      blocks.push({ start: offset, end: bodyOffset + bodyLength });
+      blocks.push({ start: offset, header: offset + prefix, body: bodyOffset, end: bodyOffset + bodyLength, type });
     }
   }
-  blocks.sort((a, b) => a.start - b.start);
-  for (let i = 1; i < blocks.length; i++) {
-    if (blocks[i]!.start < blocks[i - 1]!.end) invalid("overlapping file blocks");
+  // Physical order is useful for overlap checks. Flight readers need every
+  // dictionary before the record blocks, in the order given by the footer.
+  const physical = blocks.slice().sort((a, b) => a.start - b.start);
+  for (let i = 1; i < physical.length; i++) {
+    if (physical[i]!.start < physical[i - 1]!.end) { invalid("overlapping file blocks"); }
+  }
+  return { blocks, schemaEnd: physical[0]?.start ?? footerOffset };
+}
+
+/** Reuse the embedded schema message, including its original dictionary IDs. */
+function* fileMessages(file: Uint8Array, limits: Limits, { blocks, schemaEnd }: ReturnType<typeof validateFile>): Generator<IpcFrame> {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  if (schemaEnd < 12) { invalid("file schema"); }
+  const start = view.getInt32(8, true) === -1 ? 16 : 12;
+  if (start > schemaEnd) { invalid("file schema prefix"); }
+  const length = view.getInt32(start - 4, true);
+  if (length < 1 || length > schemaEnd - start) { invalid("file schema length"); }
+  const header = file.subarray(start, start + length);
+  if (validateMessage(header, limits).type !== 1) { invalid("file schema message"); }
+  yield { kind: "message", type: 1, prefix: file.subarray(8, start), header, body: new Uint8Array() };
+  for (const block of blocks) {
+    yield {
+      kind: "message", type: block.type, prefix: file.subarray(block.start, block.header),
+      header: file.subarray(block.header, block.body), body: file.subarray(block.body, block.end),
+    };
   }
 }
 
@@ -513,7 +543,7 @@ class ByteCursor {
 export async function* validateIpcStream(
   chunks: AsyncIterable<Uint8Array>, options?: ArrowIpcReadLimits,
 ): AsyncGenerator<Uint8Array> {
-  for await (const frame of validatedIpcFrames(chunks, options, true)) {
+  for await (const frame of validatedIpcFrames(chunks, options, "file")) {
     if (frame.kind === "file") yield frame.file;
     else {
       yield frame.prefix;
@@ -532,7 +562,7 @@ type IpcFrame =
 
 /** Keep message boundaries even for an empty record body or a split prefix. */
 export async function* validatedIpcFrames(
-  chunks: AsyncIterable<Uint8Array>, options?: ArrowIpcReadLimits, allowFile = false,
+  chunks: AsyncIterable<Uint8Array>, options?: ArrowIpcReadLimits, fileMode: "reject" | "file" | "messages" = "reject",
 ): AsyncGenerator<IpcFrame> {
   const limits = readLimits(options);
   const iterator = chunks[Symbol.asyncIterator]();
@@ -546,15 +576,16 @@ export async function* validatedIpcFrames(
       return;
     }
     if (prefix[0] === 65 && prefix[1] === 82 && prefix[2] === 82 && prefix[3] === 79) {
-      if (!allowFile) throw new Error("Expected an Arrow IPC stream, received an Arrow file.");
+      if (fileMode === "reject") { throw new Error("Expected an Arrow IPC stream, received an Arrow file."); }
       const rest = (await cursor.read(4))!;
       const start = new Uint8Array(8);
       start.set(prefix);
       start.set(rest, 4);
       const file = await cursor.remaining(start, limits.maxFileBytes);
-      validateFile(file, limits);
+      const index = validateFile(file, limits);
       complete = true;
-      yield { kind: "file", file };
+      if (fileMode === "messages") { yield* fileMessages(file, limits, index); }
+      else { yield { kind: "file", file }; }
       return;
     }
     for (;;) {

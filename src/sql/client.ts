@@ -1,4 +1,4 @@
-import type { RecordBatch, Schema } from "arrow-typescript";
+import { Table, type RecordBatch, type Schema } from "arrow-typescript";
 import type { FlightBatchOptions, FlightCallOptions } from "../flight/client.js";
 import { FlightClient, commandDescriptor } from "../flight/client.js";
 import { decodeAny, encodeAny, anyTypeName } from "../protocol/any.js";
@@ -160,7 +160,7 @@ export class FlightSqlClient {
 
   async getMetadataSchema<T>(name: string, codec: MessageCodec<T>, request: T, options: FlightCallOptions = {}): Promise<Schema> {
     const result = await this.schema(name, codec, request, options);
-    return flightSchemaFromIpc(result.schema);
+    return flightSchemaFromIpc(result.schema, options.ipcLimits);
   }
 
   async *queryBatches(info: FlightInfo, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
@@ -190,6 +190,17 @@ export class FlightSqlClient {
   async *query(query: string, transactionId?: Uint8Array, options: FlightCallOptions = {}): AsyncGenerator<RecordBatch, void, unknown> {
     const info = await this.execute(query, transactionId, options);
     yield* this.queryBatches(info, options);
+  }
+
+  /** Collect every endpoint into one typed table, including schema-only results. */
+  async queryTable(query: string, transactionId?: Uint8Array, options: FlightCallOptions = {}): Promise<Table> {
+    const info = await this.execute(query, transactionId, options);
+    const schema = info.schema.byteLength ? await flightSchemaFromIpc(info.schema, options.ipcLimits) : undefined;
+    const batches: RecordBatch[] = [];
+    for await (const batch of this.queryBatches(info, options)) { batches.push(batch); }
+    options.signal?.throwIfAborted();
+    const layout = schema ?? batches[0]?.schema ?? await this.getQuerySchema(query, transactionId, options);
+    return new Table(layout, batches);
   }
 
   async *querySubstrait(
@@ -547,7 +558,7 @@ export class FlightSqlClient {
   async getPreparedStatementSchema(handle: Uint8Array, options: FlightCallOptions = {}): Promise<Schema> {
     const request = sql.CommandPreparedStatementQuery.create({ preparedStatementHandle: handle });
     const result = await this.schema("CommandPreparedStatementQuery", sql.CommandPreparedStatementQuery, request, options);
-    return flightSchemaFromIpc(result.schema);
+    return flightSchemaFromIpc(result.schema, options.ipcLimits);
   }
 
   async closePreparedStatement(handle: Uint8Array, options: FlightCallOptions = {}): Promise<void> {
@@ -591,7 +602,7 @@ export class FlightSqlPreparedStatement {
   async bind(batches: AsyncIterable<RecordBatch> | Iterable<RecordBatch>, options: FlightBatchOptions = {}): Promise<void> {
     const schema = options.schema ?? (this.parameterSchema.byteLength === 0
       ? undefined
-      : await flightSchemaFromIpc(this.parameterSchema));
+      : await flightSchemaFromIpc(this.parameterSchema, options.ipcLimits));
     const result = await this.client.bindPreparedStatement(this.handleValue, batches, {
       ...options,
       ...(schema === undefined ? {} : { schema }),

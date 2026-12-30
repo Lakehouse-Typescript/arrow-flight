@@ -233,7 +233,11 @@ export class FlightSqlService implements FlightProducer {
 
   async getFlightInfo(context: FlightCallContext, descriptor: FlightDescriptor): Promise<FlightInfo> {
     const command = decodeCommand(descriptor);
-    if (command !== undefined && this.handlers.getFlightInfo !== undefined) return this.handlers.getFlightInfo(context, command);
+    if (command !== undefined && this.handlers.getFlightInfo !== undefined) {
+      const info = await this.handlers.getFlightInfo(context, command);
+      // PyArrow decodes FlightInfo's descriptor before exposing the first ticket.
+      return info.flightDescriptor === undefined ? { ...info, flightDescriptor: descriptor } : info;
+    }
     if (this.core.getFlightInfo !== undefined) return this.core.getFlightInfo(context, descriptor);
     throw unimplemented("GetFlightInfo");
   }
