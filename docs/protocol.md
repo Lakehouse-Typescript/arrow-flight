@@ -1,5 +1,7 @@
 # Protocol and development
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md)
+
 The protocol definitions in `proto/Flight.proto` and
 `proto/FlightSql.proto` come from Apache Arrow commit
 `bd935f3b2444a95b9a5d9ad3e74f50040eb1355f`. Their source files retain the

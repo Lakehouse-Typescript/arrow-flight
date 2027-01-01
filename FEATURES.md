@@ -1,6 +1,6 @@
 # Arrow Flight features
 
-[Quick start](README.md#run-a-local-flight-server-and-client) · [arrow-flight](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start)
 
 ## Serve Arrow tables
 

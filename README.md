@@ -2,7 +2,7 @@
 
 Serve Apache Arrow tables over gRPC from Node.js. A Flight client can look up a table by path and use the returned tickets to stream record batches. With Flight SQL, clients can also query a database.
 
-Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#stream-a-sql-result) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Stream a SQL result](#stream-a-sql-result) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 <a id="install"></a>
 
@@ -62,9 +62,13 @@ In the [Flight SQL walkthrough](https://github.com/Lakehouse-Typescript/lakehous
 
 [Client](docs/client.md) · [Server](docs/server.md) · [Protocol](docs/protocol.md) · [Testing](docs/testing.md) · [Upstream sources](proto/UPSTREAM.md)
 
+## Run the example locally
+
+After installing dependencies, run `npm run demo` from the repository root to try the [local example](examples/quickstart.mts). The client prints IDs 1 and 2 on separate lines.
+
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command imports `FlightClient` from the archive and prints its name.
+Run these commands from the repository root to test the package in a temporary project. The final command prints `FlightClient`, confirming that the installed package exports it.
 
 ```sh
 npm install

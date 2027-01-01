@@ -1,5 +1,7 @@
 # Tests and coverage
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md)
+
 The suite uses Node.js's built-in test runner and exercises the generated
 package output. It includes Arrow IPC round trips, a local gRPC server and
 client, HTTP endpoint streams, Flight SQL commands and actions, and malformed

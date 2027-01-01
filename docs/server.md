@@ -1,5 +1,7 @@
 # Flight server
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md)
+
 `FlightServer` turns a `FlightProducer` into a gRPC Flight service. Producer
 hooks may return a promise, a sync iterable, or an async iterable. Use
 `FlightCallContext` for request metadata, peer address, deadline, and

@@ -1,5 +1,9 @@
 # Flight SQL
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md)
+
+[Publish a query](#publish-a-query) · [Receive a complete report](#receive-a-complete-report) · [Queries and Substrait](#queries-and-substrait) · [Metadata and writes](#metadata-and-writes) · [Prepared statements](#prepared-statements) · [Transactions, sessions, and actions](#transactions-sessions-and-actions) · [Typed server handlers](#typed-server-handlers)
+
 `FlightSqlClient` builds on `FlightClient` to provide typed SQL commands and
 actions. The server side uses `FlightSqlService` and the
 `FlightSqlServiceHandlers` interface.

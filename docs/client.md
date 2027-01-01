@@ -1,5 +1,9 @@
 # Flight client
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [Features](../FEATURES.md)
+
+[Connect and configure](#connect-and-configure) · [Descriptors and tickets](#descriptors-and-tickets) · [Endpoint locations](#endpoint-locations) · [Errors and cancellation](#errors-and-cancellation) · [Resource cleanup](#resource-cleanup) · [Narrow caught errors](#narrow-caught-errors)
+
 `FlightClient` is the main entry point for the ten Flight RPCs. It uses
 `@grpc/grpc-js` for transport and Apache Arrow `RecordBatch` values for the
 batch helpers.
