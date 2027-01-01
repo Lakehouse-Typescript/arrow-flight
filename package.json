@@ -34,27 +34,33 @@
     },
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "module-sync": "./dist/index.js"
     },
     "./flight": {
       "types": "./dist/flight/index.d.ts",
-      "import": "./dist/flight/index.js"
+      "import": "./dist/flight/index.js",
+      "module-sync": "./dist/flight/index.js"
     },
     "./sql": {
       "types": "./dist/sql/index.d.ts",
-      "import": "./dist/sql/index.js"
+      "import": "./dist/sql/index.js",
+      "module-sync": "./dist/sql/index.js"
     },
     "./server": {
       "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
+      "import": "./dist/server/index.js",
+      "module-sync": "./dist/server/index.js"
     },
     "./sql/server": {
       "types": "./dist/sql/server/index.d.ts",
-      "import": "./dist/sql/server/index.js"
+      "import": "./dist/sql/server/index.js",
+      "module-sync": "./dist/sql/server/index.js"
     },
     "./protocol": {
       "types": "./dist/protocol/index.d.ts",
-      "import": "./dist/protocol/index.js"
+      "import": "./dist/protocol/index.js",
+      "module-sync": "./dist/protocol/index.js"
     },
     "./package.json": "./package.json"
   },
