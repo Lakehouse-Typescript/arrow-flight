@@ -10,7 +10,7 @@ the handler returns or yields its first response.
 
 All ten `FlightProducer` hooks are optional. Add the operations the service
 provides; the server reports the gRPC `UNIMPLEMENTED` status for operations
-without a configured hook.
+that still need a hook.
 
 ```ts
 import {

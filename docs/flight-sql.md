@@ -214,7 +214,7 @@ streams the endpoints.
 
 The metadata methods cover catalogs, database schemas, tables, table types,
 SQL info, XDBC type info, primary keys, exported keys, imported keys, and cross
-references. The methods without a `Batches` suffix return `FlightInfo`.
+references. Base methods return `FlightInfo`. Add the `Batches` suffix to stream the results.
 
 `executeUpdate(query, transactionId?)` returns the server's `bigint` record
 count. `executePreparedStatementUpdate(handle)` updates an existing prepared
