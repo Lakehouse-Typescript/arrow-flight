@@ -17,13 +17,25 @@ import {
   Ticket,
 } from "../generated/Flight_pb.js";
 
-interface MessageCodec<T> {
+export interface MessageCodec<T> {
   encode(value: T): Uint8Array;
   decode(bytes: Uint8Array): T;
 }
 
 export const DEFAULT_MAX_GRPC_MESSAGE_LENGTH = 64 * 1024 * 1024;
 
+type Protocol = typeof import("../generated/Flight_pb.js");
+/** Top-level message names accepted by the Flight protobuf registry. */
+export type FlightMessages = {
+  [Name in keyof Protocol as Name extends `${string}_${string}` ? never
+    : Protocol[Name] extends MessageCodec<unknown> ? Name : never]:
+      Protocol[Name] extends MessageCodec<infer T> ? T : never;
+};
+
+export function flightDecoder<Name extends keyof FlightMessages>(
+  name: Name, maxLength?: number,
+): (bytes: Uint8Array) => FlightMessages[Name];
+export function flightDecoder<T>(name: string, maxLength?: number): (bytes: Uint8Array) => T;
 export function flightDecoder<T>(name: string, maxLength = DEFAULT_MAX_GRPC_MESSAGE_LENGTH) {
   const maxBytes = maxLength < 0 ? Number.MAX_SAFE_INTEGER : maxLength;
   return (bytes: Uint8Array): T =>

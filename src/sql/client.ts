@@ -1,4 +1,5 @@
 import { Table, type RecordBatch, type Schema } from "arrow-typescript";
+import type { MessageCodec } from "../flight/codec.js";
 import type { FlightBatchOptions, FlightBatchReadOptions, FlightCallOptions } from "../flight/client.js";
 import { FlightClient, commandDescriptor } from "../flight/client.js";
 import { decodeAny, encodeAny, anyTypeName } from "../protocol/any.js";
@@ -28,11 +29,6 @@ import { flightSchemaFromIpc } from "../flight/ipc.js";
 import { openQueryStream, type FlightSqlQueryStream } from "./query-stream.js";
 
 export type { FlightSqlQueryStream } from "./query-stream.js";
-
-type MessageCodec<T> = {
-  encode(value: T): Uint8Array;
-  decode(bytes: Uint8Array): T;
-};
 
 function command<T>(name: string, codec: MessageCodec<T>, request: T): FlightDescriptor {
   return commandDescriptor(encodeAny(`arrow.flight.protocol.sql.${name}`, codec.encode(request)));

@@ -19,11 +19,7 @@ import * as sql from "../../generated/FlightSql_pb.js";
 import { decodeAny, encodeAny, anyTypeName } from "../../protocol/any.js";
 import { awaitWithSignal, closeIterator, iterateWithSignal, nextWithSignal } from "../../flight/async.js";
 import type { FlightProducer, FlightStream, FlightCallContext } from "../../server/index.js";
-
-type Codec<T> = {
-  encode(value: T): Uint8Array;
-  decode(bytes: Uint8Array): T;
-};
+import type { MessageCodec } from "../../flight/codec.js";
 
 export type FlightSqlCommand =
   | { readonly type: "CommandGetSqlInfo"; readonly request: sql.CommandGetSqlInfo }
@@ -329,7 +325,7 @@ export class FlightSqlService implements FlightProducer {
   }
 }
 
-export function flightSqlActionResult<T>(messageName: string, codec: Codec<T>, value: T): Result {
+export function flightSqlActionResult<T>(messageName: string, codec: MessageCodec<T>, value: T): Result {
   const fullName = messageName.startsWith("arrow.flight.protocol.sql.")
     ? messageName
     : `arrow.flight.protocol.sql.${messageName}`;

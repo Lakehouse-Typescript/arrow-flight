@@ -2,7 +2,7 @@
 
 Serve Apache Arrow tables over gRPC from Node.js. A Flight client can look up a table by path and use the returned tickets to stream record batches. With Flight SQL, clients can also query a database.
 
-Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Next step](#stream-a-sql-result) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.15+ · [`arrow-flight` on npm](https://www.npmjs.com/package/arrow-flight) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#stream-a-sql-result) · [Features](https://github.com/Lakehouse-Typescript/arrow-flight/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 <a id="install"></a>
 
@@ -61,3 +61,15 @@ The default gRPC message limit is 64 MiB. For larger batches, set `grpc.max_rece
 In the [Flight SQL walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/arrow-flight.md), the server reads orders from Parquet. TypeScript and Python use the same endpoint. Compare the large order ID and the null value in both clients to check that the types survived the trip.
 
 [Client](docs/client.md) · [Server](docs/server.md) · [Protocol](docs/protocol.md) · [Testing](docs/testing.md) · [Upstream sources](proto/UPSTREAM.md)
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command imports `FlightClient` from the archive and prints its name.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+(cd "$app" && node --input-type=module -e "import { FlightClient } from 'arrow-flight'; console.log(FlightClient.name)")
+```
