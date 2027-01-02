@@ -1,4 +1,4 @@
-# Arrow Flight TypeScript
+# Arrow Flight TypeScript - Apache Arrow streaming and Flight SQL over gRPC
 
 Serve Apache Arrow tables over gRPC from Node.js. A Flight client can look up a table by path and use the returned tickets to stream record batches. With Flight SQL, clients can also query a database.
 

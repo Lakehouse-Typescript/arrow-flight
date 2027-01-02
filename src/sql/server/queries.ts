@@ -10,7 +10,7 @@ import { ticket } from "../../flight/client.js";
 import { awaitWithSignal } from "../../flight/async.js";
 import { ipcToFlightData, type FlightIpcSource } from "../../flight/ipc-stream.js";
 import { framedHeader, type ArrowIpcReadLimits } from "../../flight/ipc-validation.js";
-import { FlightSqlService, type FlightSqlCommand } from "./index.js";
+import { FlightSqlService, type FlightSqlCommand } from "./service.js";
 import { batchQueryMessages, batchQuerySchema, type FlightSqlBatchQuery } from "./batch-query.js";
 
 export type { FlightSqlBatchQuery, FlightSqlBatchReader } from "./batch-query.js";
